@@ -11,6 +11,8 @@ interface LoggedRequest {
 	id: number;
 	time: number;
 	label: string;
+	/** Made by a coding agent and found by comparing files. */
+	external?: boolean;
 	changes: Change[];
 }
 
@@ -39,6 +41,7 @@ export interface UndoPreview {
 	paths: string[];
 	/** Files that changed after they were written here. */
 	conflicts: string[];
+	external: boolean;
 }
 
 export interface UndoResult {
@@ -69,9 +72,9 @@ export class ChangeLog {
 	}
 
 	/** Changes recorded after this belong to one request and are undone together. */
-	beginRequest(label: string): void {
+	beginRequest(label: string, external = false): void {
 		const id = (this.requests[this.requests.length - 1]?.id ?? 0) + 1;
-		this.current = { id, time: Date.now(), label: label.slice(0, 80), changes: [] };
+		this.current = { id, time: Date.now(), label: label.slice(0, 80), changes: [], ...(external ? { external } : {}) };
 	}
 
 	/**
@@ -156,7 +159,7 @@ export class ChangeLog {
 			}
 		}
 		const paths = [...new Set(request.changes.map((c) => (c.kind === 'move' ? c.to : c.path)))];
-		return { label: request.label, count: request.changes.length, paths, conflicts: [...conflicts] };
+		return { label: request.label, count: request.changes.length, paths, conflicts: [...conflicts], external: request.external ?? false };
 	}
 
 	/** Reverses the last request, newest change first. */

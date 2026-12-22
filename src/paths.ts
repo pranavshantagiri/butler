@@ -30,7 +30,7 @@ export function cleanPath(input: unknown): string {
 	const parts = text.split('/').filter((part) => part !== '' && part !== '.');
 	for (const part of parts) {
 		if (/^\.\.\s*$/.test(part)) throw new PathError('".." is not allowed in a path.');
-		// eslint-disable-next-line no-control-regex
+		// eslint-disable-next-line no-control-regex -- control characters are what this looks for
 		if (/[\u0000-\u001f<>:"|?*]/.test(part)) {
 			throw new PathError(`"${part}" contains a character that is not allowed in a file name.`);
 		}

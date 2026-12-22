@@ -1,0 +1,128 @@
+import { describe, expect, it } from 'vitest';
+import { AgentOptions, runAgent, trimHistory } from '../src/agent';
+import { ChatMessage, ChatResult, ToolCall } from '../src/types';
+
+const reply = (extra: Partial<ChatResult> = {}): ChatResult => ({ content: '', thinking: '', toolCalls: [], truncated: false, ...extra });
+const call = (name: string, args: ToolCall['args'] = {}): ToolCall => ({ name, args });
+
+function setup(replies: (ChatResult | (() => ChatResult))[], extra: Partial<AgentOptions> = {}) {
+	const history: ChatMessage[] = [{ role: 'user', content: 'go' }];
+	const ran: string[] = [];
+	let i = 0;
+	const options: AgentOptions = {
+		systemPrompt: 'sys', history, tools: [], context: 4096, signal: new AbortController().signal,
+		chat: async () => {
+			const next = replies[Math.min(i++, replies.length - 1)]!;
+			return typeof next === 'function' ? next() : next;
+		},
+		execute: async (c) => {
+			ran.push(c.name);
+			return { ok: true, text: 'result' };
+		},
+		...extra,
+	};
+	return { options, history, ran };
+}
+
+describe('runAgent', () => {
+	it('runs tools in order and returns results to the model', async () => {
+		const { options, history, ran } = setup([reply({ thinking: 't', toolCalls: [call('a'), call('b')] }), reply({ content: 'done' })]);
+		expect(await runAgent(options)).toBe('done');
+		expect(ran).toEqual(['a', 'b']);
+		expect(history.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'tool', 'assistant']);
+		expect(history[1]!.thinking).toBe('t');
+		expect(history[2]).toMatchObject({ toolName: 'a', toolCallId: history[1]!.toolCalls![0]!.id });
+		expect(history[2]!.toolCallId).toMatch(/^[a-z0-9]{9}$/);
+	});
+
+	it('does not run calls from a cut-off reply', async () => {
+		const { options, history, ran } = setup([reply({ truncated: true, toolCalls: [call('a')] })]);
+		expect(await runAgent(options)).toBe('too-long');
+		expect(ran).toEqual([]);
+		expect(history[1]!.toolCalls).toBeUndefined();
+	});
+
+	it('stops when the same call fails twice, whatever the argument order', async () => {
+		const { options, history } = setup(
+			[reply({ toolCalls: [call('a', { x: 1, y: 2 })] }), reply({ toolCalls: [call('a', { y: 2, x: 1 }), call('b')] })],
+			{ execute: async () => ({ ok: false, text: 'no' }) },
+		);
+		expect(await runAgent(options)).toBe('repeated-failure');
+		expect(history.filter((m) => m.role === 'tool')).toHaveLength(3);
+	});
+
+	it('stops after 15 rounds', async () => {
+		const { options, ran } = setup([reply({ toolCalls: [call('a')] })]);
+		expect(await runAgent(options)).toBe('too-many-rounds');
+		expect(ran).toHaveLength(15);
+	});
+
+	it('stops between tools and answers every call', async () => {
+		const stop = new AbortController();
+		const { options, history } = setup([reply({ toolCalls: [call('a'), call('b')] })], {
+			signal: stop.signal,
+			execute: async () => {
+				stop.abort();
+				return { ok: true, text: 'r' };
+			},
+		});
+		expect(await runAgent(options)).toBe('stopped');
+		expect(history.filter((m) => m.role === 'tool').map((m) => m.content)).toEqual(['r', expect.stringContaining('Not run')]);
+	});
+
+	it('keeps the partial reply when stopped or broken', async () => {
+		const stop = new AbortController();
+		const { options, history } = setup([], {
+			signal: stop.signal,
+			chat: async (_m, _t, onText) => {
+				onText('half');
+				stop.abort();
+				throw new Error('x');
+			},
+		});
+		expect(await runAgent(options)).toBe('stopped');
+		expect(history[1]).toEqual({ role: 'assistant', content: 'half' });
+	});
+});
+
+describe('trimHistory', () => {
+	const big = 'x'.repeat(4000);
+	const turn = (n: number): ChatMessage[] => [
+		{ role: 'user', content: `q${n}` },
+		{ role: 'assistant', content: '', toolCalls: [call('read')] },
+		{ role: 'tool', content: big, toolName: 'read' },
+		{ role: 'assistant', content: `a${n}` },
+	];
+	const system: ChatMessage = { role: 'system', content: 'sys' };
+
+	it('leaves short history alone and never changes the original', () => {
+		const messages = [system, ...turn(1), ...turn(2)];
+		expect(trimHistory(messages, 10000)).toEqual(messages);
+		trimHistory(messages, 500);
+		expect(messages[3]!.content).toBe(big);
+	});
+
+	it('shortens the oldest result first', () => {
+		const out = trimHistory([system, ...turn(1), ...turn(2)], 1500);
+		expect(out).toHaveLength(9);
+		expect(out[3]!.content.length).toBeLessThan(300);
+		expect(out[7]!.content).toBe(big);
+	});
+
+	it('keeps the system prompt and latest request, and never splits a call from its result', () => {
+		const messages = [system, ...Array.from({ length: 40 }, (_, i) => turn(i)).flat(), { role: 'user', content: 'latest' } as const];
+		for (const limit of [50, 200, 1000, 3000]) {
+			const out = trimHistory(messages, limit);
+			expect(out[0]!.content).toBe('sys');
+			expect(out[out.length - 1]!.content).toBe('latest');
+			out.forEach((m, i) => m.role === 'tool' && expect(out[i - 1]!.toolCalls).toBeDefined());
+		}
+	});
+
+	it('fits a long tool run inside one turn', () => {
+		const rounds = Array.from({ length: 12 }, () => turn(0).slice(1, 3)).flat();
+		const out = trimHistory([system, { role: 'user', content: 'latest' }, ...rounds], 700);
+		expect(out[1]!.content).toBe('latest');
+		expect(out.reduce((n, m) => n + m.content.length / 4, 0)).toBeLessThan(700);
+	});
+});

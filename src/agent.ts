@@ -1,0 +1,176 @@
+import { ChatMessage, ChatResult, ToolCall, ToolSchema } from './types';
+
+/** The tool loop and history trimming. No Obsidian imports. */
+
+export const MAX_ROUNDS = 15;
+const TRIM_AT = 0.7;
+const SHORTENED_RESULT_CHARS = 200;
+const MIN_REPLY_TOKENS = 256;
+
+export interface ToolOutcome {
+	ok: boolean;
+	text: string;
+}
+
+export type StopReason = 'done' | 'stopped' | 'too-long' | 'too-many-rounds' | 'repeated-failure';
+
+export interface AgentOptions {
+	systemPrompt: string;
+	/** Earlier messages. New ones are added to this array as they happen. */
+	history: ChatMessage[];
+	tools: ToolSchema[];
+	/** Context size in tokens. */
+	context: number;
+	signal: AbortSignal;
+	chat(messages: ChatMessage[], maxTokens: number, onText: (chunk: string) => void): Promise<ChatResult>;
+	execute(call: ToolCall): Promise<ToolOutcome>;
+	onText?(chunk: string): void;
+	/** Called after each reply, before its tool calls run. */
+	onReply?(): void;
+}
+
+export async function runAgent(options: AgentOptions): Promise<StopReason> {
+	const { history, tools, signal } = options;
+	const failures = new Map<string, number>();
+	const schemaTokens = tools.length ? estimateTokens(JSON.stringify(tools)) : 0;
+
+	for (let round = 0; round < MAX_ROUNDS; round++) {
+		if (signal.aborted) return 'stopped';
+		const system: ChatMessage = { role: 'system', content: options.systemPrompt };
+		const messages = trimHistory([system, ...history], Math.floor(options.context * TRIM_AT) - schemaTokens);
+		const room = options.context - schemaTokens - totalTokens(messages);
+
+		let partial = '';
+		let reply: ChatResult;
+		try {
+			reply = await options.chat(messages, Math.max(room, MIN_REPLY_TOKENS), (chunk) => {
+				partial += chunk;
+				options.onText?.(chunk);
+			});
+		} catch (error) {
+			// Keep what the user already saw, so the next request makes sense.
+			if (partial) history.push({ role: 'assistant', content: partial });
+			if (signal.aborted) return 'stopped';
+			throw error;
+		}
+
+		const calls = reply.truncated ? [] : reply.toolCalls.map((call) => ({ ...call, id: call.id || newCallId() }));
+		history.push({
+			role: 'assistant',
+			content: reply.content,
+			...(reply.thinking ? { thinking: reply.thinking } : {}),
+			...(calls.length ? { toolCalls: calls } : {}),
+			...(reply.raw && !reply.truncated ? { raw: reply.raw } : {}),
+		});
+		options.onReply?.();
+		if (reply.truncated) return 'too-long';
+		if (!calls.length) return 'done';
+
+		let stop: StopReason | null = null;
+		for (const call of calls) {
+			// Every call needs an answer in the history, even when it does not run.
+			if (signal.aborted) stop = 'stopped';
+			let outcome: ToolOutcome = { ok: false, text: 'Not run: the user stopped the request.' };
+			if (!stop) {
+				outcome = await options.execute(call);
+				if (!outcome.ok) {
+					const key = `${call.name} ${stableJson(call.args)}`;
+					const count = (failures.get(key) ?? 0) + 1;
+					failures.set(key, count);
+					if (count >= 2) stop = 'repeated-failure';
+				}
+			}
+			history.push({
+				role: 'tool',
+				content: outcome.text,
+				toolName: call.name,
+				...(call.id ? { toolCallId: call.id } : {}),
+			});
+		}
+		if (signal.aborted) return 'stopped';
+		if (stop) return stop;
+	}
+	return 'too-many-rounds';
+}
+
+/** Nine letters and digits, the strictest format any provider asks for. */
+function newCallId(): string {
+	const letters = 'abcdefghijklmnopqrstuvwxyz0123456789';
+	return Array.from({ length: 9 }, () => letters[Math.floor(Math.random() * letters.length)]).join('');
+}
+
+function stableJson(value: unknown): string {
+	if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? '';
+	if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+	const entries = Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1));
+	return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(',')}}`;
+}
+
+export function estimateTokens(text: string): number {
+	return Math.ceil(text.length / 4);
+}
+
+function messageTokens(message: ChatMessage): number {
+	let chars = message.content.length;
+	if (message.raw) chars = Math.max(chars, JSON.stringify(message.raw.content).length);
+	else {
+		chars += message.thinking?.length ?? 0;
+		if (message.toolCalls) chars += JSON.stringify(message.toolCalls).length;
+	}
+	return Math.ceil(chars / 4) + 4;
+}
+
+function totalTokens(messages: ChatMessage[]): number {
+	return messages.reduce((sum, message) => sum + messageTokens(message), 0);
+}
+
+/**
+ * Returns a copy that fits the limit where possible. It shortens the oldest
+ * tool results first, then drops the oldest turns, then the oldest tool rounds
+ * of the current turn. The system prompt and latest request always stay.
+ */
+export function trimHistory(messages: ChatMessage[], limit: number): ChatMessage[] {
+	const result = messages.map((message) => ({ ...message }));
+	let total = totalTokens(result);
+	if (total <= limit) return result;
+
+	const lastTool = result.map((m) => m.role).lastIndexOf('tool');
+	for (let i = 0; i < result.length && total > limit; i++) {
+		const message = result[i]!;
+		if (message.role !== 'tool' || i === lastTool || message.content.length <= SHORTENED_RESULT_CHARS) continue;
+		const before = messageTokens(message);
+		message.content = shorten(message.content, SHORTENED_RESULT_CHARS);
+		total -= before - messageTokens(message);
+	}
+
+	const starts = (role: ChatMessage['role']) => result.flatMap((m, i) => (m.role === role ? [i] : []));
+	while (total > limit) {
+		const users = starts('user');
+		if (users.length < 2) break;
+		result.splice(users[0]!, users[1]! - users[0]!);
+		total = totalTokens(result);
+	}
+	while (total > limit) {
+		const latest = result.map((m) => m.role).lastIndexOf('user');
+		const rounds = starts('assistant').filter((i) => i > latest);
+		if (rounds.length < 2) break;
+		result.splice(rounds[0]!, rounds[1]! - rounds[0]!);
+		total = totalTokens(result);
+	}
+	if (total > limit) {
+		// Only the newest results are left to cut.
+		const tools = result.filter((m) => m.role === 'tool');
+		for (const message of tools) {
+			const over = total - limit;
+			if (over <= 0) break;
+			const before = messageTokens(message);
+			message.content = shorten(message.content, Math.max(SHORTENED_RESULT_CHARS, message.content.length - over * 4 - 60));
+			total -= before - messageTokens(message);
+		}
+	}
+	return result;
+}
+
+function shorten(text: string, length: number): string {
+	return text.length <= length ? text : `${text.slice(0, length)}\n[shortened to save space]`;
+}

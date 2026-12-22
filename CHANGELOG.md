@@ -6,6 +6,9 @@
 - When an agent such as Claude Code is installed without its connector, Butler shows how to add it.
 - An agent is never picked for you, so its approval rules are always shown before it starts.
 - On the first run, Butler chooses a model that fits in the computer's memory, and marks models that may be too large.
+- New panel layout: a start screen with things to ask, one message box that grows with your text, and a model list that shows where each model runs.
+- Replies show headings, lists, bold text, code and links to notes. Images and web links still stay plain text, so nothing is loaded from the internet.
+- Cards fold to one line after you answer them. Click one to see its changes again.
 
 ## 1.0.0
 

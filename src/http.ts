@@ -1,5 +1,6 @@
 import * as http from 'http';
 import * as https from 'https';
+import * as tls from 'tls';
 import { ServerOfflineError } from './types';
 
 function parseUrl(input: string): URL {
@@ -54,6 +55,19 @@ export function abortError(): Error {
 	return error;
 }
 
+let trusted: string[] | undefined;
+
+/**
+ * Node only knows its own list of certificate authorities. Company networks
+ * and some virus scanners add one to the system, so trust those as well, as
+ * browsers do. Older versions of Obsidian cannot read the system's list.
+ */
+function trustedCertificates(): string[] | undefined {
+	if (trusted || typeof tls.getCACertificates !== 'function') return trusted;
+	trusted = [...new Set([...tls.getCACertificates('default'), ...tls.getCACertificates('system')])];
+	return trusted;
+}
+
 interface RequestOptions {
 	body?: object;
 	headers?: Record<string, string>;
@@ -89,10 +103,11 @@ export function requestLines(url: string, options: RequestOptions): Promise<void
 		};
 		const onAbort = () => finish(abortError());
 
-		const send = url.startsWith('https:') ? https.request : http.request;
-		const req = send(
+		const secure = url.startsWith('https:');
+		const req = (secure ? https : http).request(
 			url,
 			{
+				...(secure ? { ca: trustedCertificates() } : {}),
 				method: payload === undefined ? 'GET' : 'POST',
 				headers: {
 					...headers,

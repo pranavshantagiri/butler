@@ -17,7 +17,7 @@ Your AI assistant for Obsidian. Ask for something in the sidebar, look at the pr
 | --- | --- | --- |
 | Local models | Ollama, LM Studio, llama.cpp | Start the server. Butler finds its models. |
 | Cloud models | OpenAI, Anthropic, Google Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI, any OpenAI-compatible server | Add your key in the settings. |
-| Coding agents | opencode, pi, Claude Code, Codex, Gemini CLI, GitHub Copilot, Qwen Code, Kimi Code, Goose, any program that speaks the [Agent Client Protocol](https://agentclientprotocol.com) | Install the agent, sign in to it once, then turn it on in the settings. |
+| Coding agents | opencode, pi, Claude Code, Codex, Gemini CLI, GitHub Copilot, Qwen Code, Kimi Code, Goose, any program that speaks the [Agent Client Protocol](https://agentclientprotocol.com) | Install the agent and sign in to it once. Butler finds it and lists it with the models. pi, Claude Code and Codex also need a connector, and Butler shows the command for it. |
 
 To start with a local model, install [Ollama](https://ollama.com), run `ollama pull qwen3:8b`, and press refresh in the panel. Models need tool support to work with notes. Others are marked “chat only”. Very small models often misunderstand requests, so use the largest one your computer runs comfortably.
 
@@ -48,7 +48,7 @@ When you use a cloud model, your messages and the notes it reads are sent to tha
 - opencode is told to ask before it edits files or runs commands. pi never asks. The others follow their own settings.
 - Butler compares the vault before and after each request, so Undo covers the text files an agent changed there. It does not cover other kinds of files, files over 2 MB, or anything outside the vault.
 
-**Programs.** Butler starts a program only when you use a coding agent or the terminal button.
+**Programs.** To find coding agents, Butler looks at the names of installed programs, without running them. It starts a program only when you use a coding agent or the terminal button.
 
 ## Development
 

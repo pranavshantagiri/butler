@@ -4,7 +4,7 @@ import { AcpAgent, AgentOption, AgentToolCall, PermissionOption } from './acp';
 import { runAgent, StopReason } from './agent';
 import { diffLines, DiffLine } from './diff';
 import type ButlerPlugin from './main';
-import { contextFor } from './providers';
+import { AGENT_PRESETS, contextFor, firstModel, installText, tooLarge } from './providers';
 import { isOurNote, listEligibleFiles, rememberNote, scanProject } from './scan';
 import { ConfiguredAgent, enabledAgents, Selection } from './settings';
 import { compareSnapshots, Snapshot, takeSnapshot } from './snapshot';
@@ -153,6 +153,7 @@ export class ButlerView extends ItemView {
 
 	async refresh(): Promise<void> {
 		const run = ++this.refreshes;
+		const detected = this.plugin.detectAgents();
 		const servers = this.plugin.servers();
 		const problems: string[] = [];
 		const lists = await Promise.all(
@@ -168,6 +169,7 @@ export class ButlerView extends ItemView {
 				}
 			}),
 		);
+		await detected;
 		if (run !== this.refreshes) return;
 		const chatOnly = new Set(this.models.filter((m) => m.chat && !m.tools).map((m) => `${m.serverId} ${m.name}`));
 		this.servers = servers;
@@ -175,17 +177,21 @@ export class ButlerView extends ItemView {
 		for (const problem of problems) this.addNotice(problem, true);
 
 		if (!this.selected()) {
-			const first = this.models.find((m) => m.tools && this.server(m)?.local) ?? this.models.find((m) => m.tools) ?? this.models.find((m) => m.chat);
-			const agent = enabledAgents(this.plugin.settings)[0];
+			const first = firstModel(this.models, (m) => this.server(m)?.local === true);
+			const agents = this.agents().map((a) => a.name);
 			if (first) this.plugin.settings.selection = { type: 'model', serverId: first.serverId, name: first.name };
-			else if (agent) this.plugin.settings.selection = { type: 'agent', id: agent.id };
+			else if (agents.length) this.addNotice(`No models are running, but you can use ${agents.join(' or ')}. Press “Choose a model” above.`);
 			else {
 				this.addNotice(
-					'No models found. Start Ollama, LM Studio or a llama.cpp server and press refresh, or add a cloud key or a coding agent in the settings.',
+					'No models found. Start Ollama, LM Studio or a llama.cpp server and press refresh, add a cloud key in the settings, or install a coding agent.',
 				);
 			}
 		}
 		this.showSelection();
+	}
+
+	private agents(): ConfiguredAgent[] {
+		return enabledAgents(this.plugin.settings, this.plugin.agentStates);
 	}
 
 	private server(model: ModelInfo): ModelServer | undefined {
@@ -196,7 +202,7 @@ export class ButlerView extends ItemView {
 	private selected(): { model: ModelInfo; server: ModelServer } | { agent: ConfiguredAgent } | null {
 		const { selection } = this.plugin.settings;
 		if (selection?.type === 'agent') {
-			const agent = enabledAgents(this.plugin.settings).find((a) => a.id === selection.id);
+			const agent = this.agents().find((a) => a.id === selection.id);
 			return agent ? { agent } : null;
 		}
 		const model = selection && this.models.find((m) => m.serverId === selection.serverId && m.name === selection.name);
@@ -227,7 +233,8 @@ export class ButlerView extends ItemView {
 		const choices: Choice[] = [];
 		for (const server of this.servers) {
 			for (const model of this.models.filter((m) => m.serverId === server.id)) {
-				const suffix = !model.chat ? ' (cannot chat)' : model.tools ? '' : ' (chat only)';
+				const limit = !model.chat ? ' (cannot chat)' : model.tools ? '' : ' (chat only)';
+				const suffix = limit + (tooLarge(model) ? ' (may be too large for this computer)' : '');
 				choices.push({
 					label: `${server.name}: ${model.name}${suffix}`,
 					selection: { type: 'model', serverId: server.id, name: model.name },
@@ -235,12 +242,21 @@ export class ButlerView extends ItemView {
 				});
 			}
 		}
-		for (const agent of enabledAgents(this.plugin.settings)) {
+		for (const agent of this.agents()) {
 			choices.push({ label: `Agent: ${agent.name}`, selection: { type: 'agent', id: agent.id } });
+		}
+		for (const preset of AGENT_PRESETS) {
+			const { id, name } = preset;
+			if (this.plugin.agentStates[id] !== 'needs-connector' || this.plugin.settings.agents[id]?.enabled !== undefined) continue;
+			choices.push({
+				label: `Agent: ${name} (needs a connector)`,
+				selection: { type: 'agent', id },
+				problem: `${name} is installed, but Butler needs a connector to talk to it. Press refresh after installing it. ${installText(preset)}`,
+			});
 		}
 		new PickModal(this.app, 'Choose a model or agent', choices, (c) => c.label, (choice) => {
 			if (choice.problem) {
-				new Notice(choice.problem);
+				this.addNotice(choice.problem);
 				return;
 			}
 			void this.choose(choice.selection);
@@ -424,7 +440,7 @@ export class ButlerView extends ItemView {
 			return client;
 		} catch (error) {
 			this.closeAgent();
-			const install = config.install ? `\nTo install it: ${config.install}` : '';
+			const install = config.install ? `\nIf it is not installed yet: ${config.install}` : '';
 			throw new Error(`${errorText(error)}${install}`);
 		} finally {
 			this.endWait();

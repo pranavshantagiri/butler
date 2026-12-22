@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+
+- Installed coding agents are found automatically and listed with the models. You can still turn each one off in the settings.
+- When an agent such as Claude Code is installed without its connector, Butler shows how to add it.
+- An agent is never picked for you, so its approval rules are always shown before it starts.
+- On the first run, Butler chooses a model that fits in the computer's memory, and marks models that may be too large.
+
 ## 1.0.0
 
 First release.

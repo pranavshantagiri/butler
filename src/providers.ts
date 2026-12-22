@@ -1,3 +1,4 @@
+import * as os from 'os';
 import { AnthropicServer } from './anthropic';
 import { checkLocalUrl, checkServerUrl } from './http';
 import { OllamaServer } from './ollama';
@@ -21,8 +22,12 @@ export interface AgentPreset {
 	id: string;
 	name: string;
 	command: string;
+	/** The agent itself, if the command is a separate connector for it. */
+	program?: string;
 	/** How to get it, shown in settings. */
 	install: string;
+	/** What must be installed first. */
+	needs?: string;
 	/** What the user should know about its approvals. */
 	approval: string;
 	env?: () => Record<string, string>;
@@ -43,20 +48,25 @@ export const AGENT_PRESETS: AgentPreset[] = [
 		id: 'pi',
 		name: 'pi',
 		command: 'pi-acp',
+		program: 'pi',
 		install: 'npm install -g @earendil-works/pi-coding-agent pi-acp',
+		needs: 'Node.js 22 or later',
 		approval: 'Never asks before it changes files or runs commands.',
 	},
 	{
 		id: 'claude-code',
 		name: 'Claude Code',
 		command: 'claude-agent-acp',
+		program: 'claude',
 		install: 'npm install -g @agentclientprotocol/claude-agent-acp',
+		needs: 'Node.js 22 or later',
 		approval: OWN_RULES,
 	},
 	{
 		id: 'codex',
 		name: 'Codex',
 		command: 'codex-acp',
+		program: 'codex',
 		install: 'npm install -g @agentclientprotocol/codex-acp',
 		approval: OWN_RULES,
 	},
@@ -122,4 +132,21 @@ const REMOTE_CONTEXT_GUESS = 32_000;
 export function contextFor(server: ModelServer, model: ModelInfo, localSetting: number): number {
 	if (server.local) return Math.min(localSetting, model.contextLength ?? localSetting);
 	return Math.min(model.contextLength ?? REMOTE_CONTEXT_GUESS, REMOTE_CONTEXT_CAP);
+}
+
+/** How to install an agent. The command comes last so that it is easy to copy. */
+export function installText({ needs, install }: AgentPreset): string {
+	return `${needs ? `Needs ${needs}. ` : ''}${install.startsWith('npm') ? 'Run in a terminal: ' : ''}${install}`;
+}
+
+/** Whether a model probably needs more memory than this computer can spare. */
+export function tooLarge({ size }: ModelInfo, memory = os.totalmem()): boolean {
+	return size !== undefined && size > memory * 0.7;
+}
+
+/** The model to start with: one that can use notes, runs here and fits in memory, if there is one. */
+export function firstModel(models: ModelInfo[], isLocal: (model: ModelInfo) => boolean, memory = os.totalmem()): ModelInfo | undefined {
+	const chat = models.filter((m) => m.chat);
+	const fitting = chat.filter((m) => !tooLarge(m, memory));
+	return fitting.find((m) => m.tools && isLocal(m)) ?? fitting.find((m) => m.tools) ?? fitting[0] ?? chat[0];
 }

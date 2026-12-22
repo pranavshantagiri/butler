@@ -1,7 +1,8 @@
 import { Notice, Plugin, WorkspaceLeaf } from 'obsidian';
+import { AgentState, agentStates, listPrograms } from './detect';
 import { createServers } from './providers';
 import { ScanCache } from './scan';
-import { ButlerSettings, ButlerSettingTab, DEFAULT_SETTINGS } from './settings';
+import { ButlerSettings, ButlerSettingTab, DEFAULT_SETTINGS, loadSettings } from './settings';
 import { openTerminal } from './terminal';
 import { Project } from './tools';
 import { errorText, ModelServer } from './types';
@@ -15,9 +16,11 @@ export default class ButlerPlugin extends Plugin {
 	log!: ChangeLog;
 	/** Only one request runs at a time, also when two panels are open. */
 	busy = false;
+	/** Which coding agents are installed. */
+	agentStates: Record<string, AgentState> = {};
 
 	async onload(): Promise<void> {
-		this.settings = { ...structuredClone(DEFAULT_SETTINGS), ...((await this.loadData()) as Partial<ButlerSettings> | null) };
+		this.settings = loadSettings((await this.loadData()) as Partial<ButlerSettings> | null);
 		this.vault = new ObsidianVault(this.app);
 		this.log = new ChangeLog({
 			read: () => this.readOwnFile('changes.json'),
@@ -48,6 +51,13 @@ export default class ButlerPlugin extends Plugin {
 			const secret = this.settings.secrets[id];
 			return (secret && this.app.secretStorage.getSecret(secret)) || '';
 		});
+	}
+
+	/** Looks for installed coding agents again. Returns whether anything changed. */
+	async detectAgents(): Promise<boolean> {
+		const before = JSON.stringify(this.agentStates);
+		this.agentStates = agentStates(await listPrograms());
+		return JSON.stringify(this.agentStates) !== before;
 	}
 
 	projects(): Project[] {

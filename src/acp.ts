@@ -1,8 +1,7 @@
 import { ChildProcess, spawn } from 'child_process';
-import * as os from 'os';
-import * as path from 'path';
 import { StringDecoder } from 'string_decoder';
 import { clearTimeout, setTimeout } from 'timers';
+import { fullPath } from './detect';
 import { abortError } from './http';
 
 /**
@@ -319,16 +318,4 @@ export class AcpAgent {
 			}));
 		this.handlers.onOptions(this.options);
 	}
-}
-
-/** Apps started from the macOS Dock or a Linux menu do not see the shell's PATH. */
-function fullPath(): string {
-	const current = process.env.PATH ?? process.env.Path ?? '';
-	if (process.platform === 'win32') return current;
-	const home = os.homedir();
-	const extra = [
-		'/opt/homebrew/bin', '/usr/local/bin', `${home}/.local/bin`, `${home}/.npm-global/bin`,
-		`${home}/.bun/bin`, `${home}/.opencode/bin`, `${home}/.volta/bin`,
-	];
-	return [...new Set([...current.split(path.delimiter), ...extra])].filter(Boolean).join(path.delimiter);
 }

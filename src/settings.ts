@@ -1,9 +1,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { App, PluginSettingTab, SecretComponent, Setting } from 'obsidian';
+import { AgentState } from './detect';
 import { checkLocalUrl, checkServerUrl } from './http';
 import type ButlerPlugin from './main';
-import { AGENT_PRESETS, CLOUD_SERVICES, ServerSettings } from './providers';
+import { AGENT_PRESETS, CLOUD_SERVICES, installText, ServerSettings } from './providers';
 import { Project } from './tools';
 import { errorText } from './types';
 
@@ -18,7 +19,10 @@ export interface ButlerSettings extends ServerSettings {
 	linuxTerminal: string;
 	/** Which entry of Obsidian's secret storage holds the key of a service. */
 	secrets: Record<string, string>;
-	agents: Record<string, { enabled: boolean; command?: string }>;
+	/** Missing in settings saved by 1.0.0, which stored every agent as off. */
+	findsAgents: boolean;
+	/** An agent without a choice here is on when it is installed. */
+	agents: Record<string, { enabled?: boolean; command?: string }>;
 	customAgents: { id: string; name: string; command: string }[];
 	/** The model and mode last chosen for each agent. */
 	agentOptions: Record<string, Record<string, string>>;
@@ -37,6 +41,7 @@ export const DEFAULT_SETTINGS: ButlerSettings = {
 	projects: [],
 	linuxTerminal: '',
 	secrets: {},
+	findsAgents: true,
 	agents: {},
 	customAgents: [],
 	agentOptions: {},
@@ -51,13 +56,22 @@ export interface ConfiguredAgent {
 	env: Record<string, string>;
 }
 
+/** Fills in what saved settings lack. */
+export function loadSettings(saved: Partial<ButlerSettings> | null): ButlerSettings {
+	const settings = { ...structuredClone(DEFAULT_SETTINGS), ...saved };
+	if (saved && !saved.findsAgents) {
+		for (const agent of Object.values(settings.agents)) if (!agent.enabled) delete agent.enabled;
+	}
+	return settings;
+}
+
 /** The agents that are turned on, presets first. */
-export function enabledAgents(settings: ButlerSettings): ConfiguredAgent[] {
-	const presets = AGENT_PRESETS.filter((preset) => settings.agents[preset.id]?.enabled).map((preset) => ({
+export function enabledAgents(settings: ButlerSettings, states: Record<string, AgentState>): ConfiguredAgent[] {
+	const presets = AGENT_PRESETS.filter((preset) => settings.agents[preset.id]?.enabled ?? states[preset.id] === 'ready').map((preset) => ({
 		id: preset.id,
 		name: preset.name,
 		command: settings.agents[preset.id]?.command || preset.command,
-		install: preset.install,
+		install: installText(preset),
 		approval: preset.approval,
 		env: preset.env?.() ?? {},
 	}));
@@ -122,6 +136,10 @@ export class ButlerSettingTab extends PluginSettingTab {
 		this.addCloudServices(containerEl);
 		this.addAgents(containerEl);
 		this.addProjects(containerEl);
+	}
+
+	private async detectAgents(): Promise<void> {
+		if ((await this.plugin.detectAgents()) && this.containerEl.isShown()) this.display();
 	}
 
 	private async store(change: Partial<ButlerSettings>): Promise<void> {
@@ -243,30 +261,37 @@ export class ButlerSettingTab extends PluginSettingTab {
 	}
 
 	private addAgents(containerEl: HTMLElement): void {
-		const { settings } = this.plugin;
+		const { settings, agentStates } = this.plugin;
+		void this.detectAgents();
 		new Setting(containerEl)
 			.setName('Coding agents')
 			.setDesc(
-				'These are separate programs that you install and sign in to yourself. They run in your vault folder with your permissions, can read files outside it, and may send data to their own service.',
+				'Agents found on this computer appear in the panel. Butler starts one only when you choose it. These are separate programs that you install and sign in to yourself. They run in your vault folder with your permissions, can read files outside it, and may send data to their own service.',
 			)
 			.setHeading();
 		for (const preset of AGENT_PRESETS) {
-			const state = (settings.agents[preset.id] ??= { enabled: false });
-			const setting = new Setting(containerEl).setName(preset.name).setDesc(`${preset.approval} Install: ${preset.install}`);
-			if (state.enabled) {
+			const found = agentStates[preset.id];
+			const state = settings.agents[preset.id] ?? {};
+			const enabled = state.enabled ?? found === 'ready';
+			const status =
+				found === 'ready'
+					? 'Found on this computer.'
+					: `${found === 'needs-connector' ? 'Found, but its connector is missing.' : 'Not found.'} ${installText(preset)}`;
+			const setting = new Setting(containerEl).setName(preset.name).setDesc(`${preset.approval} ${status}`);
+			if (enabled) {
 				setting.addText((text) =>
 					text
 						.setPlaceholder(preset.command)
 						.setValue(state.command ?? '')
 						.onChange(async (value) => {
-							state.command = value.trim();
+							settings.agents[preset.id] = { ...settings.agents[preset.id], command: value.trim() };
 							await this.plugin.saveSettings();
 						}),
 				);
 			}
 			setting.addToggle((toggle) =>
-				toggle.setValue(state.enabled).onChange(async (value) => {
-					state.enabled = value;
+				toggle.setValue(enabled).onChange(async (value) => {
+					settings.agents[preset.id] = { ...settings.agents[preset.id], enabled: value };
 					await this.plugin.saveSettings();
 					this.display();
 				}),

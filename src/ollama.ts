@@ -40,14 +40,14 @@ export class OllamaServer implements ModelServer {
 
 	async listModels(): Promise<ModelInfo[]> {
 		const reply = (await requestJson(`${this.url}/api/tags`, { timeoutMs: LIST_TIMEOUT_MS })) as {
-			models?: { name: string; remote_host?: string }[];
+			models?: { name: string; size?: number; remote_host?: string }[];
 		};
 		const local = (reply.models ?? []).filter((m) => this.showCloud || (!isCloudModel(m.name) && !m.remote_host));
-		return Promise.all(local.map((m) => this.describe(m.name)));
+		return Promise.all(local.map((m) => this.describe(m.name, m.remote_host ? undefined : m.size)));
 	}
 
-	private async describe(name: string): Promise<ModelInfo> {
-		const info: ModelInfo = { serverId: this.id, name, chat: true, tools: false, thinking: false };
+	private async describe(name: string, size?: number): Promise<ModelInfo> {
+		const info: ModelInfo = { serverId: this.id, name, chat: true, tools: false, thinking: false, size };
 		try {
 			const show = (await requestJson(`${this.url}/api/show`, {
 				body: { model: name },

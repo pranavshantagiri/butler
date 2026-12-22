@@ -41,6 +41,8 @@ export interface ModelInfo {
 	chat: boolean;
 	tools: boolean;
 	thinking: boolean;
+	/** The size of a local model in bytes, if the server tells. */
+	size?: number;
 	contextLength?: number;
 	maxOutput?: number;
 }

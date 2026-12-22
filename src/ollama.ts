@@ -1,0 +1,154 @@
+import { errorFromPayload, HttpError, requestJson, requestLines } from './http';
+import {
+	ChatMessage,
+	ChatRequest,
+	ChatResult,
+	ModelInfo,
+	ModelServer,
+	ServerOfflineError,
+	ToolCall,
+	ToolsUnsupportedError,
+} from './types';
+
+const LIST_TIMEOUT_MS = 2500;
+const SHOW_TIMEOUT_MS = 10000;
+
+/** Ollama runs these on someone else's computer, so they are hidden unless allowed. */
+export function isCloudModel(name: string): boolean {
+	return /[-:]cloud$/i.test(name);
+}
+
+interface OllamaChunk {
+	message?: {
+		content?: string;
+		thinking?: string;
+		tool_calls?: { id?: string; function?: { name?: string; arguments?: unknown } }[];
+	};
+	done?: boolean;
+	done_reason?: string;
+}
+
+export class OllamaServer implements ModelServer {
+	readonly id = 'ollama';
+	readonly name = 'Ollama';
+	readonly local = true;
+
+	constructor(
+		readonly url: string,
+		private readonly showCloud = false,
+	) {}
+
+	async listModels(): Promise<ModelInfo[]> {
+		const reply = (await requestJson(`${this.url}/api/tags`, { timeoutMs: LIST_TIMEOUT_MS })) as {
+			models?: { name: string; remote_host?: string }[];
+		};
+		const local = (reply.models ?? []).filter((m) => this.showCloud || (!isCloudModel(m.name) && !m.remote_host));
+		return Promise.all(local.map((m) => this.describe(m.name)));
+	}
+
+	private async describe(name: string): Promise<ModelInfo> {
+		const info: ModelInfo = { serverId: this.id, name, chat: true, tools: false, thinking: false };
+		try {
+			const show = (await requestJson(`${this.url}/api/show`, {
+				body: { model: name },
+				timeoutMs: SHOW_TIMEOUT_MS,
+			})) as { capabilities?: string[]; model_info?: Record<string, unknown> };
+			const capabilities = show.capabilities;
+			if (capabilities) {
+				info.chat = capabilities.includes('completion');
+				info.tools = capabilities.includes('tools');
+				info.thinking = capabilities.includes('thinking');
+			}
+			const length = Object.entries(show.model_info ?? {}).find(([key]) => key.endsWith('.context_length'));
+			if (typeof length?.[1] === 'number') info.contextLength = length[1];
+		} catch {
+			// Still list the model. Without details it is treated as chat only.
+		}
+		return info;
+	}
+
+	async chat(request: ChatRequest): Promise<ChatResult> {
+		const { model, tools, signal } = request;
+		const result: ChatResult = { content: '', thinking: '', toolCalls: [], truncated: false };
+		let finished = false;
+		try {
+			await requestLines(`${this.url}/api/chat`, {
+				body: {
+					model: model.name,
+					messages: request.messages.map(toOllamaMessage),
+					stream: true,
+					keep_alive: '30m',
+					options: {
+						num_ctx: effectiveContext(request.numCtx, model),
+						num_predict: request.maxTokens,
+						temperature: 0.2,
+					},
+					...(tools?.length ? { tools } : {}),
+					...(model.thinking ? { think: request.think } : {}),
+					...(request.format ? { format: request.format } : {}),
+				},
+				signal,
+				onLine: (line) => {
+					const chunk = JSON.parse(line) as OllamaChunk;
+					const error = errorFromPayload(chunk);
+					if (error) throw new Error(error);
+					const { content, thinking, tool_calls: calls } = chunk.message ?? {};
+					if (thinking) {
+						result.thinking += thinking;
+						request.onThinking?.(thinking);
+					}
+					if (content) {
+						result.content += content;
+						request.onText?.(content);
+					}
+					for (const call of calls ?? []) result.toolCalls.push(fromOllamaCall(call));
+					if (chunk.done) {
+						finished = true;
+						result.truncated = chunk.done_reason === 'length';
+					}
+				},
+			});
+		} catch (error) {
+			if (error instanceof ServerOfflineError) {
+				throw new ServerOfflineError(`Ollama is not running at ${this.url}. Start it, then try again.`);
+			}
+			if (tools?.length && error instanceof HttpError && /does not support tools/i.test(error.message)) {
+				throw new ToolsUnsupportedError(error.message);
+			}
+			throw error;
+		}
+		if (!finished) throw new Error('Ollama closed the connection before the reply was complete.');
+		return result;
+	}
+}
+
+export function effectiveContext(setting: number, model: ModelInfo): number {
+	return model.contextLength ? Math.min(setting, model.contextLength) : setting;
+}
+
+function fromOllamaCall(call: { id?: string; function?: { name?: string; arguments?: unknown } }): ToolCall {
+	const args = call.function?.arguments;
+	return {
+		...(call.id ? { id: call.id } : {}),
+		name: call.function?.name ?? '',
+		args: args && typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, unknown>) : null,
+	};
+}
+
+function toOllamaMessage(message: ChatMessage): object {
+	return {
+		role: message.role,
+		content: message.content,
+		...(message.thinking ? { thinking: message.thinking } : {}),
+		...(message.toolCalls?.length
+			? {
+					tool_calls: message.toolCalls.map((call) => ({
+						...(call.id ? { id: call.id } : {}),
+						function: { name: call.name, arguments: call.args ?? {} },
+					})),
+				}
+			: {}),
+		...(message.toolName ? { tool_name: message.toolName } : {}),
+		...(message.toolCallId ? { tool_call_id: message.toolCallId } : {}),
+	};
+}

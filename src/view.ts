@@ -1,8 +1,9 @@
 import * as path from 'path';
-import { App, FuzzySuggestModal, ItemView, Modal, Notice, setIcon, Setting, WorkspaceLeaf } from 'obsidian';
+import { App, FuzzyMatch, FuzzySuggestModal, ItemView, Modal, Notice, setIcon, Setting, WorkspaceLeaf } from 'obsidian';
 import { AcpAgent, AgentOption, AgentToolCall, PermissionOption } from './acp';
 import { runAgent, StopReason } from './agent';
 import { diffLines, DiffLine } from './diff';
+import { parseReply, Part } from './format';
 import type ButlerPlugin from './main';
 import { AGENT_PRESETS, contextFor, firstModel, installText, tooLarge } from './providers';
 import { isOurNote, listEligibleFiles, rememberNote, scanProject } from './scan';
@@ -54,6 +55,8 @@ const AGENT_VERBS: Record<string, string> = {
 
 interface Choice {
 	label: string;
+	/** Where it runs, or why it cannot be used. */
+	note: string;
 	selection: Selection;
 	problem?: string;
 }
@@ -61,8 +64,10 @@ interface Choice {
 export class ButlerView extends ItemView {
 	private messagesEl!: HTMLElement;
 	private pickerEl!: HTMLButtonElement;
+	private pickerTextEl!: HTMLElement;
 	private agentOptionsEl!: HTMLElement;
 	private privacyEl!: HTMLElement;
+	private startEl: HTMLElement | null = null;
 	private inputEl!: HTMLTextAreaElement;
 	private sendEl!: HTMLButtonElement;
 	private undoEl!: HTMLButtonElement;
@@ -106,33 +111,41 @@ export class ButlerView extends ItemView {
 		contentEl.addClass('butler');
 
 		const header = contentEl.createDiv({ cls: 'butler-header' });
-		this.pickerEl = header.createEl('button', { cls: 'butler-picker', text: 'Looking for models…' });
-		this.registerDomEvent(this.pickerEl, 'click', () => this.pickModel());
-		this.iconButton(header, 'refresh-cw', 'Refresh models', () => void this.refresh());
 		this.iconButton(header, 'folder-input', 'Turn a project into notes', () => this.pickProject());
 		this.iconButton(header, 'square-terminal', 'Open terminal in vault folder', () => void this.plugin.openTerminal());
+		this.undoEl = this.iconButton(header, 'undo-2', 'Undo last changes', () => void this.undo());
 		this.iconButton(header, 'square-pen', 'New chat', () => this.newChat());
-		this.agentOptionsEl = contentEl.createDiv({ cls: 'butler-agent-options' });
 
 		this.messagesEl = contentEl.createDiv({ cls: 'butler-messages', attr: { role: 'log', 'aria-label': 'Conversation' } });
 
 		const footer = contentEl.createDiv({ cls: 'butler-footer' });
-		this.inputEl = footer.createEl('textarea', { attr: { rows: '3', placeholder: 'Type a message…', 'aria-label': 'Message' } });
+		const box = footer.createDiv({ cls: 'butler-box' });
+		this.inputEl = box.createEl('textarea', { attr: { rows: '1', placeholder: 'Ask about your notes, or for a change', 'aria-label': 'Message' } });
+		this.registerDomEvent(this.inputEl, 'input', () => this.fitInput());
 		this.registerDomEvent(this.inputEl, 'keydown', (event) => {
 			// While an input method is composing, Enter picks a word.
 			if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
 			event.preventDefault();
 			if (!this.stop) void this.send();
 		});
-		const row = footer.createDiv({ cls: 'butler-footer-row' });
-		this.privacyEl = row.createDiv({ cls: 'butler-privacy' });
-		this.undoEl = row.createEl('button', { text: 'Undo' });
-		this.registerDomEvent(this.undoEl, 'click', () => void this.undo());
-		this.sendEl = row.createEl('button', { cls: 'mod-cta', text: 'Send' });
+		const row = box.createDiv({ cls: 'butler-footer-row' });
+		this.pickerEl = row.createEl('button', { cls: 'butler-picker', attr: { 'aria-label': 'Choose a model or agent' } });
+		this.pickerTextEl = this.pickerEl.createSpan({ text: 'Looking for models…' });
+		setIcon(this.pickerEl.createSpan({ cls: 'butler-picker-icon' }), 'chevron-down');
+		this.registerDomEvent(this.pickerEl, 'click', () => this.pickModel());
+		this.iconButton(row, 'refresh-cw', 'Refresh models', () => void this.refresh());
+		this.sendEl = row.createEl('button', { cls: 'butler-send mod-cta' });
 		this.registerDomEvent(this.sendEl, 'click', () => {
 			if (this.stop) this.stop.abort();
 			else void this.send();
 		});
+		this.agentOptionsEl = footer.createDiv({ cls: 'butler-agent-options' });
+		this.privacyEl = footer.createDiv({ cls: 'butler-privacy' });
+		this.registerEvent(
+			this.app.workspace.on('file-open', () => {
+				if (this.startEl) this.showStart();
+			}),
+		);
 		this.setBusy(null);
 		void this.refresh();
 	}
@@ -143,10 +156,54 @@ export class ButlerView extends ItemView {
 		this.endWait();
 	}
 
-	private iconButton(parent: HTMLElement, icon: string, label: string, action: () => void): void {
+	private iconButton(parent: HTMLElement, icon: string, label: string, action: () => void): HTMLButtonElement {
 		const button = parent.createEl('button', { cls: 'clickable-icon', attr: { 'aria-label': label } });
 		setIcon(button, icon);
 		this.registerDomEvent(button, 'click', action);
+		return button;
+	}
+
+	/** Grows the message box with its text, up to the height set in the styles. */
+	private fitInput(): void {
+		this.inputEl.setCssProps({ '--butler-input-height': 'auto' });
+		this.inputEl.setCssProps({ '--butler-input-height': `${this.inputEl.scrollHeight}px` });
+	}
+
+	/** What an empty chat shows: things to ask, or how to get started. */
+	private showStart(): void {
+		this.clearStart();
+		if (this.messagesEl.childElementCount) return;
+		const start = (this.startEl = this.messagesEl.createDiv({ cls: 'butler-start' }));
+		setIcon(start.createDiv({ cls: 'butler-start-icon' }), 'concierge-bell');
+		const agents = this.agents().map((agent) => agent.name);
+		if (!this.selected() && !this.models.some((model) => model.chat) && !agents.length) {
+			start.createDiv({ cls: 'butler-start-title', text: 'Connect a model to begin' });
+			const list = start.createEl('ul');
+			list.createEl('li', { text: 'On this computer: start Ollama, LM Studio or llama.cpp.' });
+			list.createEl('li', { text: 'Online: add a key for a cloud service in the settings.' });
+			list.createEl('li', { text: 'Coding agent: install one, such as opencode.' });
+			start.createDiv({ cls: 'butler-start-text', text: 'Then press refresh next to the model name.' });
+			return;
+		}
+		if (!this.selected()) {
+			start.createDiv({ cls: 'butler-start-title', text: 'Choose who to work with' });
+			const names = agents.length ? `No model is running, but ${agents.join(' and ')} can help.` : 'Pick a model for this chat.';
+			start.createDiv({ cls: 'butler-start-text', text: names });
+			const button = start.createEl('button', { cls: 'mod-cta', text: 'Choose' });
+			button.addEventListener('click', () => this.pickModel());
+			return;
+		}
+		start.createDiv({ cls: 'butler-start-title', text: 'What can I do for you?' });
+		const note = this.app.workspace.getActiveFile();
+		const about = note?.extension === 'md' ? [`Summarize ${note.path}`, `List the open tasks in ${note.path}`] : [];
+		for (const text of [...about, 'Find my notes about ', 'Create a note called '].slice(0, 3)) {
+			const button = start.createEl('button', { cls: 'butler-idea', text: text.endsWith(' ') ? `${text.trim()}…` : text });
+			button.addEventListener('click', () => {
+				this.inputEl.value = text;
+				this.fitInput();
+				this.inputEl.focus();
+			});
+		}
 	}
 
 	// Choosing a model or agent
@@ -178,14 +235,7 @@ export class ButlerView extends ItemView {
 
 		if (!this.selected()) {
 			const first = firstModel(this.models, (m) => this.server(m)?.local === true);
-			const agents = this.agents().map((a) => a.name);
 			if (first) this.plugin.settings.selection = { type: 'model', serverId: first.serverId, name: first.name };
-			else if (agents.length) this.addNotice(`No models are running, but you can use ${agents.join(' or ')}. Press “Choose a model” above.`);
-			else {
-				this.addNotice(
-					'No models found. Start Ollama, LM Studio or a llama.cpp server and press refresh, add a cloud key in the settings, or install a coding agent.',
-				);
-			}
 		}
 		this.showSelection();
 	}
@@ -213,18 +263,19 @@ export class ButlerView extends ItemView {
 	private showSelection(): void {
 		const selected = this.selected();
 		if (!selected) {
-			this.pickerEl.setText('Choose a model');
+			this.pickerTextEl.setText('Choose a model');
 			this.privacyEl.setText('');
 		} else if ('agent' in selected) {
-			this.pickerEl.setText(selected.agent.name);
+			this.pickerTextEl.setText(selected.agent.name);
 			this.privacyEl.setText(`${selected.agent.name} decides what it sends online.`);
 		} else {
 			const { model, server } = selected;
 			const cloud = !server.local || /[-:]cloud$/i.test(model.name);
-			this.pickerEl.setText(`${model.name}${model.tools ? '' : ' (chat only)'}`);
+			this.pickerTextEl.setText(`${model.name}${model.tools ? '' : ' (chat only)'}`);
 			this.privacyEl.setText(cloud ? `Sent to ${server.name}, including notes it reads.` : 'Stays on this computer.');
 		}
 		const agentId = selected && 'agent' in selected ? selected.agent.id : null;
+		if (this.startEl || !this.messagesEl.childElementCount) this.showStart();
 		this.showAgentOptions(this.agent && this.agent.id === agentId ? this.agent.client.options : []);
 	}
 
@@ -233,23 +284,27 @@ export class ButlerView extends ItemView {
 		const choices: Choice[] = [];
 		for (const server of this.servers) {
 			for (const model of this.models.filter((m) => m.serverId === server.id)) {
-				const limit = !model.chat ? ' (cannot chat)' : model.tools ? '' : ' (chat only)';
-				const suffix = limit + (tooLarge(model) ? ' (may be too large for this computer)' : '');
+				const notes = [server.name];
+				if (!model.chat) notes.push('cannot chat');
+				else if (!model.tools) notes.push('chat only, cannot use notes');
+				if (tooLarge(model)) notes.push('may be too large for this computer');
 				choices.push({
-					label: `${server.name}: ${model.name}${suffix}`,
+					label: model.name,
+					note: notes.join(', '),
 					selection: { type: 'model', serverId: server.id, name: model.name },
 					...(model.chat ? {} : { problem: `${model.name} cannot chat.` }),
 				});
 			}
 		}
 		for (const agent of this.agents()) {
-			choices.push({ label: `Agent: ${agent.name}`, selection: { type: 'agent', id: agent.id } });
+			choices.push({ label: agent.name, note: 'Coding agent', selection: { type: 'agent', id: agent.id } });
 		}
 		for (const preset of AGENT_PRESETS) {
 			const { id, name } = preset;
 			if (this.plugin.agentStates[id] !== 'needs-connector' || this.plugin.settings.agents[id]?.enabled !== undefined) continue;
 			choices.push({
-				label: `Agent: ${name} (needs a connector)`,
+				label: name,
+				note: 'Coding agent, needs a connector',
 				selection: { type: 'agent', id },
 				problem: `${name} is installed, but Butler needs a connector to talk to it. Press refresh after installing it. ${installText(preset)}`,
 			});
@@ -260,7 +315,7 @@ export class ButlerView extends ItemView {
 				return;
 			}
 			void this.choose(choice.selection);
-		}).open();
+		}, (c) => c.note).open();
 	}
 
 	private async choose(selection: Selection): Promise<void> {
@@ -303,7 +358,8 @@ export class ButlerView extends ItemView {
 	private setBusy(stop: AbortController | null): void {
 		this.stop = stop;
 		this.plugin.busy = stop !== null;
-		this.sendEl.setText(stop ? 'Stop' : 'Send');
+		setIcon(this.sendEl, stop ? 'square' : 'arrow-up');
+		this.sendEl.setAttr('aria-label', stop ? 'Stop' : 'Send');
 		this.sendEl.toggleClass('mod-warning', stop !== null);
 		this.undoEl.disabled = stop !== null || !this.plugin.log.canUndo;
 	}
@@ -338,6 +394,7 @@ export class ButlerView extends ItemView {
 			return;
 		}
 		this.inputEl.value = '';
+		this.fitInput();
 		this.addMessage('user').setText(text);
 		this.scrollDown(true);
 		const request = this.undone ? `(The user has undone your last changes.)\n${text}` : text;
@@ -515,18 +572,22 @@ export class ButlerView extends ItemView {
 	// Cards
 
 	private addCard(label: string, title: string): { body: HTMLElement; actions: HTMLElement; finish: (result: string) => void } {
-		const card = this.messagesEl.createDiv({ cls: 'butler-card' });
-		const head = card.createDiv({ cls: 'butler-card-head' });
-		head.createSpan({ cls: 'butler-card-label', text: label });
-		head.createSpan({ cls: 'butler-card-title', text: title });
+		this.clearStart();
+		const card = this.messagesEl.createEl('details', { cls: 'butler-card', attr: { open: '' } });
+		const head = card.createEl('summary', { cls: 'butler-card-head' });
+		const heading = head.createDiv({ cls: 'butler-card-heading' });
+		heading.createDiv({ cls: 'butler-card-label', text: label });
+		heading.createDiv({ cls: 'butler-card-title', text: title });
 		const body = card.createDiv({ cls: 'butler-card-body' });
 		const actions = card.createDiv({ cls: 'butler-card-actions' });
 		return {
 			body,
 			actions,
+			// An answered card folds to one line. A click opens it again.
 			finish: (result) => {
-				actions.empty();
-				actions.createSpan({ cls: 'butler-card-result', text: result });
+				actions.remove();
+				head.createSpan({ cls: 'butler-card-result', text: result });
+				card.open = false;
 			},
 		};
 	}
@@ -601,6 +662,7 @@ export class ButlerView extends ItemView {
 		this.undone = false;
 		this.closeAgent();
 		this.messagesEl.empty();
+		this.startEl = null;
 		this.showSelection();
 		this.inputEl.focus();
 	}
@@ -711,11 +773,17 @@ export class ButlerView extends ItemView {
 		}
 	}
 
-	// Messages. Model text is always shown as plain text: rendered Markdown could
-	// load remote images and leak note content through their addresses.
+	// Messages. Replies get simple formatting only. Obsidian's own Markdown renderer
+	// could load remote images and leak note content through their addresses.
 
 	private addMessage(kind: 'user' | 'assistant' | 'notice' | 'error' | 'activity'): HTMLElement {
+		this.clearStart();
 		return this.messagesEl.createDiv({ cls: `butler-message butler-${kind}` });
+	}
+
+	private clearStart(): void {
+		this.startEl?.remove();
+		this.startEl = null;
 	}
 
 	private addNotice(text: string, isError = false): void {
@@ -738,8 +806,38 @@ export class ButlerView extends ItemView {
 		this.thinking = null;
 		// Some models start with empty lines.
 		if (!this.reply && !chunk.trim()) return;
-		this.reply ??= new StreamedText(this.addMessage('assistant'), () => this.scrollDown());
+		this.reply ??= new StreamedText(this.addMessage('assistant'), () => this.scrollDown(), (el, text) => this.drawReply(el, text));
 		this.reply.add(chunk);
+	}
+
+	private drawReply(el: HTMLElement, text: string): void {
+		el.empty();
+		for (const { kind, depth, marker, parts } of parseReply(text)) {
+			const line = el.createDiv({ cls: `butler-line-${kind}` });
+			if (kind === 'item') {
+				line.setCssProps({ '--butler-depth': String(depth) });
+				line.createSpan({ cls: 'butler-marker', text: marker });
+			}
+			const content = kind === 'item' ? line.createSpan() : line;
+			for (const part of parts) this.drawPart(content, part);
+		}
+	}
+
+	private drawPart(parent: HTMLElement, { kind, text }: Part): void {
+		if (kind === 'text') parent.appendText(text);
+		else if (kind === 'bold') parent.createEl('strong', { text });
+		else if (kind === 'italic') parent.createEl('em', { text });
+		else if (kind === 'code') parent.createEl('code', { text });
+		else {
+			const [target = '', name] = text.split('|');
+			const link = parent.createEl('a', { cls: 'internal-link', text: name || target, href: '#' });
+			link.addEventListener('click', (event) => {
+				event.preventDefault();
+				// Opening a link to a missing note would create it.
+				if (this.app.metadataCache.getFirstLinkpathDest(target.split('#')[0] ?? '', '')) void this.app.workspace.openLinkText(target, '');
+				else new Notice(`There is no note called ${target}.`);
+			});
+		}
 	}
 
 	private showThinking(chunk: string): void {
@@ -763,6 +861,7 @@ export class ButlerView extends ItemView {
 	private beginWait(name: string): void {
 		this.endWait();
 		this.waitEl = this.addMessage('activity');
+		this.waitEl.addClass('butler-waiting');
 		this.waitEl.setText(`Waiting for ${name}…`);
 		this.scrollDown();
 		this.waitTimer = window.setTimeout(() => {
@@ -787,12 +886,14 @@ export class ButlerView extends ItemView {
 
 /** Adds text to the page about ten times a second, however fast it arrives. */
 class StreamedText {
+	private text = '';
 	private pending = '';
 	private timer = 0;
 
 	constructor(
 		private readonly el: HTMLElement,
 		private readonly onDraw: () => void,
+		private readonly format?: (el: HTMLElement, text: string) => void,
 	) {}
 
 	add(chunk: string): void {
@@ -803,7 +904,9 @@ class StreamedText {
 	private draw(): void {
 		this.timer = 0;
 		if (!this.pending) return;
-		this.el.appendText(this.pending);
+		this.text += this.pending;
+		if (this.format) this.format(this.el, this.text);
+		else this.el.appendText(this.pending);
 		this.pending = '';
 		this.onDraw();
 	}
@@ -847,6 +950,7 @@ class PickModal<T> extends FuzzySuggestModal<T> {
 		private readonly items: T[],
 		private readonly label: (item: T) => string,
 		private readonly onPick: (item: T) => void,
+		private readonly note?: (item: T) => string,
 	) {
 		super(app);
 		this.setPlaceholder(placeholder);
@@ -856,8 +960,14 @@ class PickModal<T> extends FuzzySuggestModal<T> {
 		return this.items;
 	}
 
+	/** The note is part of the text, so that typing “ollama” or “agent” finds its entries. */
 	getItemText(item: T): string {
-		return this.label(item);
+		return this.note ? `${this.label(item)} ${this.note(item)}` : this.label(item);
+	}
+
+	renderSuggestion({ item }: FuzzyMatch<T>, el: HTMLElement): void {
+		el.createDiv({ text: this.label(item) });
+		if (this.note) el.createEl('small', { cls: 'butler-choice-note', text: this.note(item) });
 	}
 
 	onChooseItem(item: T): void {

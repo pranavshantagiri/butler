@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.2.0
+
+- Butler knows which note is open and what you selected in it, so you can ask about “this note”. Labels above the message box show what goes along, and you can leave it out.
+- Type @ to add notes to a message.
+- Right-click selected text and choose “Ask Butler about this”.
+- Copy a reply, or insert it into the open note.
+- Chats are saved. The last one comes back after a restart, and the clock button lists earlier ones.
+- Your own instructions, which Butler follows in every chat.
+- Butler knows today's date and where your daily note is.
+- You can switch between models and coding agents within a chat, and the new one knows what was said.
+- Small local models answer much more reliably, thanks to shorter instructions.
+- Starting a new chat while Butler is working no longer puts the old chat's last lines into the new one.
+
 ## 1.1.0
 
 - Installed coding agents are found automatically and listed with the models. You can still turn each one off in the settings.

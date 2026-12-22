@@ -1,6 +1,6 @@
 {
 	"name": "butler",
-	"version": "0.1.0",
+	"version": "1.0.0",
 	"description": "An AI assistant for Obsidian",
 	"private": true,
 	"type": "module",

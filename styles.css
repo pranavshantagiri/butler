@@ -389,3 +389,67 @@
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller);
 }
+
+/* What goes along with a message */
+
+.butler-context {
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-4-1);
+}
+
+.butler-context:not(:empty) {
+	padding-bottom: var(--size-4-1);
+}
+
+.butler-chip {
+	display: flex;
+	align-items: center;
+	gap: var(--size-2-2);
+	max-width: 100%;
+	padding-inline-start: var(--size-4-1);
+	border-radius: var(--radius-s);
+	background-color: var(--background-modifier-hover);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	--icon-size: var(--icon-xs);
+}
+
+.butler-chip-icon {
+	display: flex;
+	flex-shrink: 0;
+}
+
+.butler-chip-text {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.butler .butler-chip button {
+	flex-shrink: 0;
+	height: auto;
+	padding: var(--size-2-2);
+}
+
+.butler-user-context {
+	margin-top: var(--size-2-1);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.butler-reply-actions {
+	display: flex;
+	gap: var(--size-2-1);
+	margin-top: calc(-1 * var(--size-4-2));
+	--icon-size: var(--icon-s);
+}
+
+.butler-instructions {
+	align-items: flex-start;
+}
+
+.butler-instructions textarea {
+	width: 260px;
+	min-height: 90px;
+}

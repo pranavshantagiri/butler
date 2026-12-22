@@ -1,4 +1,6 @@
-import { Notice, Plugin, WorkspaceLeaf } from 'obsidian';
+import { moment, normalizePath, Notice, Plugin, WorkspaceLeaf } from 'obsidian';
+import { ChatStore } from './chats';
+import { Surroundings } from './context';
 import { AgentState, agentStates, listPrograms } from './detect';
 import { createServers } from './providers';
 import { ScanCache } from './scan';
@@ -14,6 +16,7 @@ export default class ButlerPlugin extends Plugin {
 	settings: ButlerSettings = DEFAULT_SETTINGS;
 	vault!: ObsidianVault;
 	log!: ChangeLog;
+	chats!: ChatStore;
 	/** Only one request runs at a time, also when two panels are open. */
 	busy = false;
 	/** Which coding agents are installed. */
@@ -26,7 +29,11 @@ export default class ButlerPlugin extends Plugin {
 			read: () => this.readOwnFile('changes.json'),
 			write: (text) => this.writeOwnFile('changes.json', text),
 		});
-		await this.log.load();
+		this.chats = new ChatStore({
+			read: () => this.readOwnFile('chats.json'),
+			write: (text) => this.writeOwnFile('chats.json', text),
+		});
+		await Promise.all([this.log.load(), this.chats.load()]);
 
 		this.registerView(VIEW_TYPE, (leaf) => new ButlerView(leaf, this));
 		this.addSettingTab(new ButlerSettingTab(this.app, this));
@@ -34,6 +41,27 @@ export default class ButlerPlugin extends Plugin {
 		this.addCommand({ id: 'open', name: 'Open panel', callback: () => void this.openPanel() });
 		this.addCommand({ id: 'undo', name: 'Undo last changes', callback: () => void this.withPanel((view) => view.undo()) });
 		this.addCommand({ id: 'new-chat', name: 'New chat', callback: () => void this.withPanel((view) => view.newChat()) });
+		this.addCommand({
+			id: 'ask-selection',
+			name: 'Ask about the selected text',
+			editorCheckCallback: (checking, editor) => {
+				if (!editor.somethingSelected()) return false;
+				if (!checking) void this.withPanel((view) => view.focusInput());
+				return true;
+			},
+		});
+		this.registerEvent(
+			this.app.workspace.on('editor-menu', (menu, editor) => {
+				if (!editor.somethingSelected()) return;
+				menu.addItem((item) =>
+					item
+						.setTitle('Ask Butler about this')
+						.setIcon('concierge-bell')
+						.setSection('selection')
+						.onClick(() => void this.withPanel((view) => view.focusInput())),
+				);
+			}),
+		);
 		this.addCommand({
 			id: 'project-to-notes',
 			name: 'Turn a project into notes',
@@ -58,6 +86,42 @@ export default class ButlerPlugin extends Plugin {
 		const before = JSON.stringify(this.agentStates);
 		this.agentStates = agentStates(await listPrograms());
 		return JSON.stringify(this.agentStates) !== before;
+	}
+
+	isChatOpen(id: string, except: ButlerView): boolean {
+		return this.app.workspace.getLeavesOfType(VIEW_TYPE).some(({ view }) => view instanceof ButlerView && view !== except && view.openChatId === id);
+	}
+
+	today(): string {
+		return moment().locale('en').format('dddd, YYYY-MM-DD');
+	}
+
+	async surroundings(): Promise<Surroundings> {
+		return {
+			dailyNote: await this.dailyNote(),
+			instructions: this.settings.instructions,
+		};
+	}
+
+	/** Where today's daily note belongs, from the settings of Daily notes or Periodic Notes. */
+	private async dailyNote(): Promise<string> {
+		const read = async (file: string): Promise<Record<string, unknown>> => {
+			try {
+				return JSON.parse(await this.app.vault.adapter.read(`${this.app.vault.configDir}/${file}`)) as Record<string, unknown>;
+			} catch {
+				return {};
+			}
+		};
+		type Daily = { enabled?: boolean; folder?: string; format?: string };
+		const [plugins, periodic] = await Promise.all([read('community-plugins.json'), read('plugins/periodic-notes/data.json')]);
+		let daily = Array.isArray(plugins) && plugins.includes('periodic-notes') ? (periodic.daily as Daily | undefined) : undefined;
+		if (!daily?.enabled) {
+			if ((await read('core-plugins.json'))['daily-notes'] !== true) return '';
+			daily = (await read('daily-notes.json'));
+		}
+		const name = moment().format(daily.format || 'YYYY-MM-DD');
+		const file = normalizePath(`${daily.folder ?? ''}/${name}.md`);
+		return `${file}${this.vault.find(file) ? '' : ' (does not exist yet)'}`;
 	}
 
 	projects(): Project[] {

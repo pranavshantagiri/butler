@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { App, PluginSettingTab, SecretComponent, Setting } from 'obsidian';
+import { App, Notice, PluginSettingTab, SecretComponent, Setting } from 'obsidian';
 import { AgentState } from './detect';
 import { checkLocalUrl, checkServerUrl } from './http';
 import type ButlerPlugin from './main';
@@ -15,6 +15,10 @@ export interface ButlerSettings extends ServerSettings {
 	numCtx: number;
 	think: boolean;
 	autoApplyNew: boolean;
+	sendOpenNote: boolean;
+	saveChats: boolean;
+	/** Added to every chat. */
+	instructions: string;
 	projects: Project[];
 	linuxTerminal: string;
 	/** Which entry of Obsidian's secret storage holds the key of a service. */
@@ -38,6 +42,9 @@ export const DEFAULT_SETTINGS: ButlerSettings = {
 	numCtx: 16384,
 	think: false,
 	autoApplyNew: false,
+	sendOpenNote: true,
+	saveChats: true,
+	instructions: '',
 	projects: [],
 	linuxTerminal: '',
 	secrets: {},
@@ -107,6 +114,25 @@ export class ButlerSettingTab extends PluginSettingTab {
 		const { settings } = this.plugin;
 		containerEl.empty();
 
+		new Setting(containerEl)
+			.setName('Your instructions')
+			.setDesc('Butler follows these in every chat, for example “Write in British English” or “Put new tasks in Tasks/Inbox.md”.')
+			.setClass('butler-instructions')
+			.addTextArea((area) => area.setValue(settings.instructions).onChange((value) => this.store({ instructions: value })));
+		new Setting(containerEl)
+			.setName('Include the open note')
+			.setDesc('Sends the name of the note you have open, and any text you selected in it. The rest is only sent if the model reads it. Models on this computer also get the text of short notes.')
+			.addToggle((toggle) => toggle.setValue(settings.sendOpenNote).onChange((value) => this.store({ sendOpenNote: value })));
+		new Setting(containerEl)
+			.setName('Save chats')
+			.setDesc('Keeps your last 30 chats in the plugin folder of this vault, including note text a model read.')
+			.addButton((button) =>
+				button.setButtonText('Delete saved chats').onClick(async () => {
+					await this.plugin.chats.clear();
+					new Notice('Deleted all saved chats.');
+				}),
+			)
+			.addToggle((toggle) => toggle.setValue(settings.saveChats).onChange((value) => this.store({ saveChats: value })));
 		new Setting(containerEl)
 			.setName('Apply new notes and folders without asking')
 			.setDesc('Edits, moves and deletions always ask. Coding agents follow their own rules.')

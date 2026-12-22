@@ -1,16 +1,19 @@
 import { expect, it } from 'vitest';
 import { addedChars, agentPreamble, buildRequest, systemPrompt } from '../src/context';
 
-const base = { text: 'Do it', open: null, sameSelection: false, notes: [], undone: false, maxChars: 1000 };
-const around = { today: 'Wednesday, 2026-12-23', dailyNote: 'Daily/2026-12-23.md', instructions: ' Use British English. ' };
+const base = { text: 'Do it', today: 'Wednesday, 2026-12-23', open: null, sameSelection: false, sameText: false, notes: [], undone: false, maxChars: 1000 };
+const around = { dailyNote: 'Daily/2026-12-23.md', instructions: ' Use British English. ' };
 
-it('sends the message alone when there is nothing to add', () => {
-	expect(buildRequest(base)).toBe('Do it');
+it('always tells the date next to the message', () => {
+	expect(buildRequest(base)).toBe('<context>\nToday is Wednesday, 2026-12-23.\n</context>\n\nDo it');
 });
 
 it('names the open note and sends a selection only once', () => {
 	const open = { path: 'A.md', selection: 'pick me' };
-	expect(buildRequest({ ...base, open: { path: 'A.md', selection: '' } })).toBe('<context>\nOpen note: A.md\n</context>\n\nDo it');
+	expect(buildRequest({ ...base, open: { path: 'A.md', selection: '' } })).toContain('Open note: A.md\n</context>\n\nDo it');
+	const whole = { path: 'A.md', selection: '', text: 'all of it' };
+	expect(buildRequest({ ...base, open: whole })).toContain('<note>\nall of it\n</note>');
+	expect(buildRequest({ ...base, open: whole, sameText: true })).not.toContain('all of it');
 	expect(buildRequest({ ...base, open })).toContain('<selection>\npick me\n</selection>');
 	const again = buildRequest({ ...base, open, sameSelection: true });
 	expect(again).not.toContain('pick me');
@@ -28,9 +31,8 @@ it('keeps added text within the limit and shares it between notes', () => {
 	expect(addedChars(1_000_000)).toBe(40_000);
 });
 
-it('tells the date, the daily note and the instructions', () => {
+it('tells the daily note and the instructions', () => {
 	for (const text of [systemPrompt(true, around), systemPrompt(false, around), agentPreamble(around, [])]) {
-		expect(text).toContain('Today is Wednesday, 2026-12-23.');
 		expect(text).toContain('Daily/2026-12-23.md');
 		expect(text).toContain('Use British English.');
 	}

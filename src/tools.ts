@@ -186,7 +186,14 @@ export class Tools {
 		const isNew = proposal.kind === 'create' || proposal.kind === 'folder';
 		const approved = (isNew && this.options.autoApplyNew()) || (await this.options.approve(proposal));
 		if (!approved) throw new Error('Rejected by user. Do not try this change again.');
-		const done = await proposal.apply();
+		let done: string;
+		try {
+			done = await proposal.apply();
+		} catch (error) {
+			// The user pressed Apply, so they need to hear about this too.
+			this.options.onActivity(`Not applied: ${errorText(error)}`);
+			throw error;
+		}
 		if (isNew && this.options.autoApplyNew()) this.options.onActivity(done);
 		return done;
 	}

@@ -1,0 +1,196 @@
+.butler {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	gap: var(--size-4-2);
+}
+
+.butler-header,
+.butler-agent-options,
+.butler-footer-row {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-1);
+}
+
+.butler-agent-options {
+	flex-wrap: wrap;
+}
+
+.butler-agent-options:empty {
+	display: none;
+}
+
+.butler-picker,
+.butler-agent-options button {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	display: block;
+}
+
+.butler-picker {
+	flex: 1;
+	text-align: start;
+}
+
+.butler-agent-options button {
+	max-width: 100%;
+	height: auto;
+	padding: var(--size-2-1) var(--size-4-2);
+	font-size: var(--font-ui-smaller);
+}
+
+.butler-messages {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-2);
+	user-select: text;
+}
+
+.butler-messages > * {
+	flex-shrink: 0;
+}
+
+.butler-message {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.butler-user {
+	align-self: flex-end;
+	max-width: 90%;
+	padding: var(--size-4-2) var(--size-4-3);
+	border-radius: var(--radius-m);
+	background-color: var(--background-modifier-hover);
+}
+
+.butler-notice,
+.butler-activity {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.butler-error,
+.butler-setting-error {
+	color: var(--text-error);
+	font-size: var(--font-ui-smaller);
+}
+
+.butler-thinking {
+	max-height: 200px;
+	overflow-y: auto;
+}
+
+.butler-card {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	overflow: hidden;
+}
+
+.butler-card-head {
+	display: flex;
+	align-items: baseline;
+	gap: var(--size-4-2);
+	padding: var(--size-4-2) var(--size-4-3);
+	background-color: var(--background-secondary-alt);
+}
+
+.butler-card-label {
+	flex-shrink: 0;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.butler-card-label::first-letter {
+	text-transform: uppercase;
+}
+
+.butler-card-title {
+	font-weight: var(--font-semibold);
+	overflow-wrap: anywhere;
+}
+
+.butler-card-body {
+	max-height: 320px;
+	overflow-y: auto;
+}
+
+.butler-card-body pre {
+	margin: 0;
+	padding: var(--size-4-2) var(--size-4-3);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font-size: var(--font-ui-smaller);
+}
+
+.butler-card-body details {
+	padding: 0 var(--size-4-3) var(--size-4-2);
+	font-size: var(--font-ui-smaller);
+}
+
+.butler-card-note {
+	padding: var(--size-4-2) var(--size-4-3);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.butler-diff {
+	padding: var(--size-4-1) 0;
+	font-family: var(--font-monospace);
+	font-size: var(--font-ui-smaller);
+}
+
+.butler-diff > div {
+	padding: 0 var(--size-4-3);
+	min-height: 1.4em;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.butler-diff-added {
+	background-color: rgba(var(--color-green-rgb), 0.15);
+}
+
+.butler-diff-removed {
+	background-color: rgba(var(--color-red-rgb), 0.15);
+}
+
+.butler-diff-gap {
+	color: var(--text-faint);
+}
+
+.butler-card-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: var(--size-4-2);
+	padding: var(--size-4-2) var(--size-4-3);
+	border-top: 1px solid var(--background-modifier-border);
+}
+
+.butler-card-result {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.butler-footer textarea {
+	width: 100%;
+	resize: vertical;
+}
+
+.butler-footer-row {
+	margin-top: var(--size-4-1);
+}
+
+.butler-privacy {
+	flex: 1;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}

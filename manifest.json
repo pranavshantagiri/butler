@@ -1,7 +1,7 @@
 {
 	"id": "butler",
 	"name": "Butler",
-	"version": "1.1.0",
+	"version": "1.2.0",
 	"minAppVersion": "1.11.4",
 	"description": "Your AI assistant. Chat with local models, cloud models or coding agents, and approve changes to your notes.",
 	"author": "pranavshantagiri",

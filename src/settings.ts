@@ -1,0 +1,355 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { App, PluginSettingTab, SecretComponent, Setting } from 'obsidian';
+import { checkLocalUrl, checkServerUrl } from './http';
+import type ButlerPlugin from './main';
+import { AGENT_PRESETS, CLOUD_SERVICES, ServerSettings } from './providers';
+import { Project } from './tools';
+import { errorText } from './types';
+
+export type Selection = { type: 'model'; serverId: string; name: string } | { type: 'agent'; id: string };
+
+export interface ButlerSettings extends ServerSettings {
+	selection: Selection | null;
+	numCtx: number;
+	think: boolean;
+	autoApplyNew: boolean;
+	projects: Project[];
+	linuxTerminal: string;
+	/** Which entry of Obsidian's secret storage holds the key of a service. */
+	secrets: Record<string, string>;
+	agents: Record<string, { enabled: boolean; command?: string }>;
+	customAgents: { id: string; name: string; command: string }[];
+	/** The model and mode last chosen for each agent. */
+	agentOptions: Record<string, Record<string, string>>;
+}
+
+export const DEFAULT_SETTINGS: ButlerSettings = {
+	ollamaUrl: 'http://127.0.0.1:11434',
+	lmStudioUrl: 'http://127.0.0.1:1234',
+	llamaCppUrl: 'http://127.0.0.1:8080',
+	showOllamaCloud: false,
+	customServers: [],
+	selection: null,
+	numCtx: 16384,
+	think: false,
+	autoApplyNew: false,
+	projects: [],
+	linuxTerminal: '',
+	secrets: {},
+	agents: {},
+	customAgents: [],
+	agentOptions: {},
+};
+
+export interface ConfiguredAgent {
+	id: string;
+	name: string;
+	command: string;
+	install: string;
+	approval: string;
+	env: Record<string, string>;
+}
+
+/** The agents that are turned on, presets first. */
+export function enabledAgents(settings: ButlerSettings): ConfiguredAgent[] {
+	const presets = AGENT_PRESETS.filter((preset) => settings.agents[preset.id]?.enabled).map((preset) => ({
+		id: preset.id,
+		name: preset.name,
+		command: settings.agents[preset.id]?.command || preset.command,
+		install: preset.install,
+		approval: preset.approval,
+		env: preset.env?.() ?? {},
+	}));
+	const custom = settings.customAgents
+		.filter((agent) => agent.command.trim())
+		.map((agent) => ({
+			...agent,
+			name: agent.name || agent.command,
+			install: '',
+			approval: 'Asks for approval according to its own settings.',
+			env: {},
+		}));
+	return [...presets, ...custom];
+}
+
+const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}`;
+
+function checkProjectFolder(folder: string): void {
+	if (!path.isAbsolute(folder)) throw new Error('Enter the full path of the folder.');
+	if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) throw new Error('There is no folder at this path.');
+}
+
+export class ButlerSettingTab extends PluginSettingTab {
+	constructor(
+		app: App,
+		private readonly plugin: ButlerPlugin,
+	) {
+		super(app, plugin);
+	}
+
+	display(): void {
+		const { containerEl } = this;
+		const { settings } = this.plugin;
+		containerEl.empty();
+
+		new Setting(containerEl)
+			.setName('Apply new notes and folders without asking')
+			.setDesc('Edits, moves and deletions always ask. Coding agents follow their own rules.')
+			.addToggle((toggle) => toggle.setValue(settings.autoApplyNew).onChange((value) => this.store({ autoApplyNew: value })));
+		new Setting(containerEl)
+			.setName('Let models think first')
+			.setDesc('Slower, but often better. Only for models that support it.')
+			.addToggle((toggle) => toggle.setValue(settings.think).onChange((value) => this.store({ think: value })));
+		new Setting(containerEl)
+			.setName('Context length for local models')
+			.setDesc('In tokens. Higher values remember more but need more memory. For servers other than Ollama, use the value set in the server.')
+			.addText((text) => {
+				text.inputEl.type = 'number';
+				text.setValue(String(settings.numCtx)).onChange((value) => {
+					const tokens = Math.round(Number(value));
+					if (tokens >= 2048) void this.store({ numCtx: tokens });
+				});
+			});
+		if (process.platform === 'linux') {
+			new Setting(containerEl)
+				.setName('Terminal command')
+				.setDesc('Starts your terminal, for example gnome-terminal or konsole.')
+				.addText((text) => text.setValue(settings.linuxTerminal).onChange((value) => this.store({ linuxTerminal: value })));
+		}
+
+		this.addLocalServers(containerEl);
+		this.addCloudServices(containerEl);
+		this.addAgents(containerEl);
+		this.addProjects(containerEl);
+	}
+
+	private async store(change: Partial<ButlerSettings>): Promise<void> {
+		Object.assign(this.plugin.settings, change);
+		await this.plugin.saveSettings();
+	}
+
+	/** A text field that shows what is wrong and only saves valid input. */
+	private addChecked(
+		setting: Setting,
+		options: { value: string; placeholder: string; check: (value: string) => void; save: (value: string) => void },
+	): void {
+		const error = setting.infoEl.createDiv({ cls: 'butler-setting-error' });
+		setting.addText((text) =>
+			text
+				.setPlaceholder(options.placeholder)
+				.setValue(options.value)
+				.onChange(async (value) => {
+					const trimmed = value.trim();
+					try {
+						options.check(trimmed);
+						error.setText('');
+					} catch (problem) {
+						error.setText(errorText(problem));
+						return;
+					}
+					options.save(trimmed);
+					await this.plugin.saveSettings();
+				}),
+		);
+	}
+
+	private addLocalServers(containerEl: HTMLElement): void {
+		const { settings } = this.plugin;
+		new Setting(containerEl)
+			.setName('Local models')
+			.setDesc('Models from these servers appear in the panel while the server is running. Nothing leaves this computer.')
+			.setHeading();
+		const fields = [
+			['ollamaUrl', 'Ollama'],
+			['lmStudioUrl', 'LM Studio'],
+			['llamaCppUrl', 'llama.cpp'],
+		] as const;
+		for (const [key, name] of fields) {
+			this.addChecked(new Setting(containerEl).setName(`${name} address`), {
+				value: settings[key],
+				placeholder: DEFAULT_SETTINGS[key],
+				check: checkLocalUrl,
+				save: (value) => (settings[key] = value),
+			});
+		}
+		new Setting(containerEl)
+			.setName('Show cloud models from Ollama')
+			.setDesc('These run on Ollama’s computers, so your messages and the notes they read are sent there.')
+			.addToggle((toggle) => toggle.setValue(settings.showOllamaCloud).onChange((value) => this.store({ showOllamaCloud: value })));
+	}
+
+	private addSecret(setting: Setting, id: string): void {
+		const { secrets } = this.plugin.settings;
+		setting.addComponent((el) =>
+			new SecretComponent(this.app, el).setValue(secrets[id] ?? '').onChange(async (value) => {
+				if (value) secrets[id] = value;
+				else delete secrets[id];
+				await this.plugin.saveSettings();
+			}),
+		);
+	}
+
+	private addCloudServices(containerEl: HTMLElement): void {
+		const { settings } = this.plugin;
+		new Setting(containerEl)
+			.setName('Cloud models')
+			.setDesc(
+				'Off until you add a key. Your messages and the notes a model reads are then sent to that service, which may charge you. Keys are kept in Obsidian’s secret storage.',
+			)
+			.setHeading();
+		for (const { id, name } of CLOUD_SERVICES) this.addSecret(new Setting(containerEl).setName(`${name} key`), id);
+
+		for (const server of settings.customServers) {
+			const setting = new Setting(containerEl).setName(server.name || 'Other server');
+			setting.addText((text) =>
+				text
+					.setPlaceholder('Name')
+					.setValue(server.name)
+					.onChange(async (value) => {
+						server.name = value.trim();
+						await this.plugin.saveSettings();
+					}),
+			);
+			this.addChecked(setting, {
+				value: server.url,
+				placeholder: 'https://example.com/v1',
+				check: checkServerUrl,
+				save: (value) => (server.url = value),
+			});
+			this.addSecret(setting, server.id);
+			setting.addExtraButton((button) =>
+				button
+					.setIcon('trash-2')
+					.setTooltip('Remove')
+					.onClick(async () => {
+						settings.customServers.remove(server);
+						delete settings.secrets[server.id];
+						await this.plugin.saveSettings();
+						this.display();
+					}),
+			);
+		}
+		new Setting(containerEl)
+			.setName('Other servers')
+			.setDesc('Any server with an OpenAI-compatible interface, on this computer or online. The key is optional.')
+			.addButton((button) =>
+				button.setButtonText('Add server').onClick(async () => {
+					settings.customServers.push({ id: newId('server'), name: '', url: '' });
+					await this.plugin.saveSettings();
+					this.display();
+				}),
+			);
+	}
+
+	private addAgents(containerEl: HTMLElement): void {
+		const { settings } = this.plugin;
+		new Setting(containerEl)
+			.setName('Coding agents')
+			.setDesc(
+				'These are separate programs that you install and sign in to yourself. They run in your vault folder with your permissions, can read files outside it, and may send data to their own service.',
+			)
+			.setHeading();
+		for (const preset of AGENT_PRESETS) {
+			const state = (settings.agents[preset.id] ??= { enabled: false });
+			const setting = new Setting(containerEl).setName(preset.name).setDesc(`${preset.approval} Install: ${preset.install}`);
+			if (state.enabled) {
+				setting.addText((text) =>
+					text
+						.setPlaceholder(preset.command)
+						.setValue(state.command ?? '')
+						.onChange(async (value) => {
+							state.command = value.trim();
+							await this.plugin.saveSettings();
+						}),
+				);
+			}
+			setting.addToggle((toggle) =>
+				toggle.setValue(state.enabled).onChange(async (value) => {
+					state.enabled = value;
+					await this.plugin.saveSettings();
+					this.display();
+				}),
+			);
+		}
+		for (const agent of settings.customAgents) {
+			const setting = new Setting(containerEl).setName(agent.name || 'Other agent');
+			for (const [key, placeholder] of [['name', 'Name'], ['command', 'Command, such as my-agent --acp']] as const) {
+				setting.addText((text) =>
+					text
+						.setPlaceholder(placeholder)
+						.setValue(agent[key])
+						.onChange(async (value) => {
+							agent[key] = value.trim();
+							await this.plugin.saveSettings();
+						}),
+				);
+			}
+			setting.addExtraButton((button) =>
+				button
+					.setIcon('trash-2')
+					.setTooltip('Remove')
+					.onClick(async () => {
+						settings.customAgents.remove(agent);
+						await this.plugin.saveSettings();
+						this.display();
+					}),
+			);
+		}
+		new Setting(containerEl)
+			.setName('Other agents')
+			.setDesc('Any program that speaks the Agent Client Protocol.')
+			.addButton((button) =>
+				button.setButtonText('Add agent').onClick(async () => {
+					settings.customAgents.push({ id: newId('agent'), name: '', command: '' });
+					await this.plugin.saveSettings();
+					this.display();
+				}),
+			);
+	}
+
+	private addProjects(containerEl: HTMLElement): void {
+		const { settings } = this.plugin;
+		new Setting(containerEl)
+			.setName('Projects')
+			.setDesc('Folders outside the vault that models may read, never change. Key files, dependencies and build output are skipped.')
+			.setHeading();
+		for (const project of settings.projects) {
+			const setting = new Setting(containerEl).setName(project.name || 'New project');
+			this.addChecked(setting, {
+				value: project.name,
+				placeholder: 'Name',
+				check: (value) => {
+					if (!value) throw new Error('Enter a name.');
+					if (settings.projects.some((p) => p !== project && p.name.toLowerCase() === value.toLowerCase())) {
+						throw new Error('Another project already has this name.');
+					}
+				},
+				save: (value) => (project.name = value),
+			});
+			this.addChecked(setting, {
+				value: project.folder,
+				placeholder: process.platform === 'win32' ? 'C:\\Code\\my-project' : '/home/me/my-project',
+				check: checkProjectFolder,
+				save: (value) => (project.folder = value),
+			});
+			setting.addExtraButton((button) =>
+				button
+					.setIcon('trash-2')
+					.setTooltip('Remove')
+					.onClick(async () => {
+						settings.projects.remove(project);
+						await this.plugin.saveSettings();
+						this.display();
+					}),
+			);
+		}
+		new Setting(containerEl).addButton((button) =>
+			button.setButtonText('Add project').onClick(async () => {
+				settings.projects.push({ name: '', folder: '' });
+				await this.plugin.saveSettings();
+				this.display();
+			}),
+		);
+	}
+}

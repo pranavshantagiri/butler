@@ -1,0 +1,67 @@
+# Butler
+
+Your AI assistant for Obsidian. Ask for something in the sidebar, look at the proposed changes, and apply or reject them. Butler works with models on your own computer, cloud models with your own key, and coding agents such as opencode and pi.
+
+![The Butler panel showing a proposed note with Apply and Reject buttons](docs/panel.png)
+
+## What it does
+
+- **Reads and changes notes.** It can list, search, read, create, edit, move and delete notes. Every change is shown first, and nothing happens until you approve it.
+- **Undoes a whole request at once.** The change log survives a restart. If you edited a file in the meantime, Butler warns you first.
+- **Turns a project into notes.** Point it at a folder outside the vault and it writes an overview, an architecture note and a task list that cite the source files. Later scans only read changed files and never replace a note you edited.
+- **Opens a terminal** in your vault folder.
+
+## Choose what runs it
+
+| | Examples | Setup |
+| --- | --- | --- |
+| Local models | Ollama, LM Studio, llama.cpp | Start the server. Butler finds its models. |
+| Cloud models | OpenAI, Anthropic, Google Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI, any OpenAI-compatible server | Add your key in the settings. |
+| Coding agents | opencode, pi, Claude Code, Codex, Gemini CLI, GitHub Copilot, Qwen Code, Kimi Code, Goose, any program that speaks the [Agent Client Protocol](https://agentclientprotocol.com) | Install the agent, sign in to it once, then turn it on in the settings. |
+
+To start with a local model, install [Ollama](https://ollama.com), run `ollama pull qwen3:8b`, and press refresh in the panel. Models need tool support to work with notes. Others are marked “chat only”. Very small models often misunderstand requests, so use the largest one your computer runs comfortably.
+
+## Install
+
+In Obsidian, open **Settings → Community plugins → Browse** and search for Butler.
+
+If it is not listed there yet, download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/pranavshantagiri/butler/releases/latest) into `.obsidian/plugins/butler` in your vault, then turn Butler on under **Community plugins**.
+
+Butler needs the desktop app, version 1.11.4 or later.
+
+## Privacy and safety
+
+**Network use.** Butler has no telemetry and no server of its own. It connects only to:
+
+- the local servers in your settings, at addresses on your computer
+- cloud services you added a key for, and other servers you added yourself
+
+When you use a cloud model, your messages and the notes it reads are sent to that service. The line under the message box always says where they go. These services need an account and may charge you. Keys are kept in Obsidian’s secret storage, not in the plugin’s settings file.
+
+**Files outside the vault.** Butler reads folders outside the vault only if you add them as projects, and never changes them. It skips key files, `.env` files, dependencies, build output, binaries and files over 200 KB.
+
+**Inside the vault.** Models cannot reach Obsidian’s settings, hidden folders, or anything outside the vault through links. Deleted notes go to the trash. A change is checked again when you press Apply, and refused if the file is no longer what the card showed. If you let new notes be applied without asking, remember that Obsidian loads images from addresses in notes you open.
+
+**Coding agents are different.** They are separate programs that run with your permissions. Butler starts them in your vault folder but cannot limit them:
+
+- They can read and change files outside the vault, run commands, and send data to their own service.
+- opencode is told to ask before it edits files or runs commands. pi never asks. The others follow their own settings.
+- Butler compares the vault before and after each request, so Undo covers the text files an agent changed there. It does not cover other kinds of files, files over 2 MB, or anything outside the vault.
+
+**Programs.** Butler starts a program only when you use a coding agent or the terminal button.
+
+## Development
+
+```bash
+npm install
+npm run dev     # rebuild on change
+npm test
+npm run lint
+npm run build
+```
+
+`src/agent.ts`, `src/paths.ts`, `src/undo.ts`, `src/acp.ts`, `src/scan.ts` and the model servers do not import Obsidian, so the tests run without it. See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
+
+## License
+
+[MIT](LICENSE)

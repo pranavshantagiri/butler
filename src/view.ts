@@ -43,6 +43,14 @@ const CARD_LABELS: Record<Proposal['kind'], string> = {
 	delete: 'Delete',
 };
 
+const AGENT_VERBS: Record<string, string> = {
+	read: 'Read',
+	edit: 'Edited',
+	delete: 'Deleted',
+	move: 'Moved',
+	search: 'Searched in',
+};
+
 interface Choice {
 	label: string;
 	selection: Selection;
@@ -398,7 +406,9 @@ export class ButlerView extends ItemView {
 			onToolCall: (call) => {
 				if (call.status !== 'completed' && call.status !== 'failed') return;
 				this.finishReply();
-				this.addActivity(`${call.title || call.kind}${call.status === 'failed' ? ' (failed)' : ''}`);
+				const files = this.describeFiles(call);
+				const what = files && AGENT_VERBS[call.kind] ? `${AGENT_VERBS[call.kind]} ${files}` : call.title || call.kind;
+				this.addActivity(`${what}${call.status === 'failed' ? ' (failed)' : ''}`);
 			},
 			onOptions: (options) => this.showAgentOptions(options),
 			onPermission: (call, options) => this.askPermission(call, options),
@@ -453,18 +463,23 @@ export class ButlerView extends ItemView {
 		}
 	}
 
-	private askPermission(call: AgentToolCall, options: PermissionOption[]): Promise<string | null> {
-		this.finishReply();
-		this.endWait();
+	private describeFiles(call: AgentToolCall): string {
 		const { root } = this.plugin.vault;
 		const show = (file: string) => {
 			const relative = path.relative(root, path.resolve(root, file));
 			const outside = relative.startsWith('..') || path.isAbsolute(relative);
 			return outside ? `${file} (outside the vault)` : relative.split(path.sep).join('/') || 'the vault folder';
 		};
-		const { body, actions, finish } = this.addCard(call.kind === 'other' ? 'Permission' : call.kind, call.title);
-		const files = [...new Set([...call.paths, ...call.diffs.map((d) => d.path)])];
-		if (files.length) body.createDiv({ cls: 'butler-card-note', text: files.map(show).join('\n') });
+		return [...new Set([...call.paths, ...call.diffs.map((d) => d.path)].map(show))].join(', ');
+	}
+
+	private askPermission(call: AgentToolCall, options: PermissionOption[]): Promise<string | null> {
+		this.finishReply();
+		this.endWait();
+		const files = this.describeFiles(call);
+		const { body, actions, finish } = this.addCard(call.kind === 'other' ? 'Permission' : call.kind, files || call.title);
+		// The agent wrote the title itself, so it is shown next to the facts, not instead of them.
+		if (files && !/[\\/]/.test(call.title)) body.createDiv({ cls: 'butler-card-note', text: call.title });
 		if (call.command) body.createEl('pre', { text: call.command });
 		for (const diff of call.diffs) addDiff(body, diffLines(diff.before, diff.after));
 		return this.answer(
@@ -506,7 +521,6 @@ export class ButlerView extends ItemView {
 		signal: AbortSignal | undefined,
 		finish: (result: string) => void,
 	): Promise<T | null> {
-		this.scrollDown(true);
 		return new Promise((resolve) => {
 			const done = (value: T | null, result: string) => {
 				signal?.removeEventListener('abort', onAbort);
@@ -523,6 +537,7 @@ export class ButlerView extends ItemView {
 				const button = actions.createEl('button', { text, cls });
 				button.addEventListener('click', () => done(value, result), { once: true });
 			}
+			this.scrollDown(true);
 		});
 	}
 

@@ -1,11 +1,12 @@
 import * as path from 'path';
-import { App, FuzzyMatch, FuzzySuggestModal, FileView, ItemView, MarkdownView, Modal, moment, Notice, setIcon, Setting, WorkspaceLeaf } from 'obsidian';
+import { App, FuzzyMatch, FuzzySuggestModal, FileView, getAllTags, ItemView, Keymap, MarkdownView, Modal, moment, Notice, setIcon, Setting, TFile, TFolder, WorkspaceLeaf } from 'obsidian';
 import { AcpAgent, AgentOption, AgentToolCall, PermissionOption } from './acp';
 import { runAgent, StopReason } from './agent';
 import { Chat, ChatItem, chatTitle } from './chats';
 import { addedChars, agentPreamble, buildRequest, NAMED_NOTE_CHARS, namedNotes, OpenNote, SHORT_NOTE_CHARS, systemPrompt } from './context';
 import { diffLines, DiffLine } from './diff';
 import { parseReply, Part } from './format';
+import { findLinks, Lookup, Target, wholeTarget } from './links';
 import type ButlerPlugin from './main';
 import { isTextFile } from './paths';
 import { AGENT_PRESETS, contextFor, firstModel, installText, tooLarge } from './providers';
@@ -22,6 +23,7 @@ const REDRAW_MS = 100;
 const PATIENCE_MS = 30000;
 const MAX_CARD_LINES = 400;
 const MAX_ADDED_NOTES = 10;
+const TAGS_MS = 5000;
 /** A panel that opens again soon goes on with the last chat. Later it starts a new one. */
 const RESUME_MS = 12 * 60 * 60 * 1000;
 
@@ -94,6 +96,9 @@ export class ButlerView extends ItemView {
 	private sentSelection = '';
 	private sentText = '';
 	private contextTimer = 0;
+	private tags = new Set<string>();
+	private tagsAt = 0;
+	private lastTitle: { el: HTMLElement; text: string } | null = null;
 	private lastReply: { el: HTMLElement; text: string } | null = null;
 	/** Waits until a stopped request has ended. */
 	private afterTask: (() => void) | null = null;
@@ -604,7 +609,12 @@ export class ButlerView extends ItemView {
 						this.endWait();
 					}
 				},
-				execute: (call) => tools.execute(call),
+				execute: async (call) => {
+					const outcome = await tools.execute(call);
+					// A new note can be opened from its card once it exists.
+					if (this.lastTitle) this.drawText(this.lastTitle.el, this.lastTitle.text);
+					return outcome;
+				},
 				settled: () => tools.settled,
 				onRetry: () => this.addActivity('Nothing was done yet, so Butler asked again'),
 				onText: (chunk) => this.showReply(chunk),
@@ -752,7 +762,9 @@ export class ButlerView extends ItemView {
 		const head = card.createEl('summary', { cls: 'butler-card-head' });
 		const heading = head.createDiv({ cls: 'butler-card-heading' });
 		heading.createDiv({ cls: 'butler-card-label', text: label });
-		heading.createDiv({ cls: 'butler-card-title', text: title });
+		const titleEl = heading.createDiv({ cls: 'butler-card-title' });
+		this.drawText(titleEl, title);
+		this.lastTitle = { el: titleEl, text: title };
 		const body = card.createDiv({ cls: 'butler-card-body' });
 		const actions = card.createDiv({ cls: 'butler-card-actions' });
 		return {
@@ -906,7 +918,7 @@ export class ButlerView extends ItemView {
 				this.drawReply(el, item.text);
 				const next = chat.items.slice(i + 1).find((later) => later.kind === 'user' || later.kind === 'assistant');
 				if (next?.kind !== 'assistant') this.addReplyActions({ el, text: item.text });
-			} else this.addMessage(item.kind).setText(item.text);
+			} else this.drawText(this.addMessage(item.kind), item.text);
 		});
 		this.scrollDown(true);
 	}
@@ -1041,7 +1053,7 @@ export class ButlerView extends ItemView {
 
 	private addUserMessage(text: string, label: string): void {
 		const el = this.addMessage('user');
-		el.createDiv({ text });
+		this.drawText(el.createDiv(), text);
 		if (label) el.createDiv({ cls: 'butler-user-context', text: `With ${label}` });
 	}
 
@@ -1075,7 +1087,7 @@ export class ButlerView extends ItemView {
 	private addNotice(text: string, isError = false): void {
 		this.items.push({ kind: isError ? 'error' : 'notice', text });
 		const el = this.addMessage(isError ? 'error' : 'notice');
-		el.setText(text);
+		this.drawText(el, text);
 		if (isError) el.setAttr('role', 'alert');
 		this.scrollDown();
 	}
@@ -1085,11 +1097,11 @@ export class ButlerView extends ItemView {
 		const item: ChatItem = { kind: 'activity', text };
 		this.items.push(item);
 		const el = this.addMessage('activity');
-		el.setText(text);
+		this.drawText(el, text);
 		this.scrollDown();
 		return (next) => {
 			item.text = next;
-			el.setText(next);
+			this.drawText(el, next);
 		};
 	}
 
@@ -1117,10 +1129,14 @@ export class ButlerView extends ItemView {
 	}
 
 	private drawPart(parent: HTMLElement, { kind, text }: Part): void {
-		if (kind === 'text') parent.appendText(text);
-		else if (kind === 'bold') parent.createEl('strong', { text });
-		else if (kind === 'italic') parent.createEl('em', { text });
-		else if (kind === 'code') parent.createEl('code', { text });
+		if (kind === 'text') this.appendLinked(parent, text);
+		else if (kind !== 'note') {
+			const el = parent.createEl(({ bold: 'strong', italic: 'em', code: 'code' } as const)[kind]);
+			const target = wholeTarget(text, this.lookup);
+			if (target) this.addLink(el, text, target);
+			else if (kind === 'code') el.setText(text);
+			else this.appendLinked(el, text);
+		}
 		else {
 			const [target = '', name] = text.split('|');
 			const link = parent.createEl('a', { cls: 'internal-link', text: name || target, href: '#' });
@@ -1131,6 +1147,86 @@ export class ButlerView extends ItemView {
 				else new Notice(`There is no note called ${target}.`);
 			});
 		}
+	}
+
+	// Links to what is in the vault
+
+	private readonly lookup: Lookup = {
+		path: (path) => {
+			const { vault, metadataCache } = this.app;
+			const file = vault.getAbstractFileByPath(path) ?? vault.getAbstractFileByPath(`${path}.md`);
+			if (file instanceof TFolder) return file.isRoot() ? null : { kind: 'folder', to: file.path };
+			// Models often leave out the folder.
+			const note = file ?? (path.includes('/') ? null : metadataCache.getFirstLinkpathDest(path, ''));
+			return note ? { kind: 'note', to: note.path } : null;
+		},
+		name: (name) => {
+			const note = this.app.metadataCache.getFirstLinkpathDest(name, '');
+			return note ? { kind: 'note', to: note.path } : null;
+		},
+		tag: (tag) => (this.knownTags().has(tag.toLowerCase()) ? { kind: 'tag', to: tag } : null),
+	};
+
+	/** All tags in the vault, with the parents of nested ones. Kept briefly, because a reply is drawn many times. */
+	private knownTags(): Set<string> {
+		if (Date.now() - this.tagsAt < TAGS_MS) return this.tags;
+		this.tags = new Set();
+		for (const file of this.app.vault.getMarkdownFiles()) {
+			const cache = this.app.metadataCache.getFileCache(file);
+			for (const tag of (cache && getAllTags(cache)) ?? []) {
+				const parts = tag.toLowerCase().split('/');
+				parts.forEach((_, i) => this.tags.add(parts.slice(0, i + 1).join('/')));
+			}
+		}
+		this.tagsAt = Date.now();
+		return this.tags;
+	}
+
+	private drawText(el: HTMLElement, text: string): void {
+		el.empty();
+		this.appendLinked(el, text);
+	}
+
+	private appendLinked(parent: HTMLElement, text: string): void {
+		for (const { text: part, target } of findLinks(text, this.lookup)) {
+			if (target) this.addLink(parent, part, target);
+			else parent.appendText(part);
+		}
+	}
+
+	private addLink(parent: HTMLElement, text: string, target: Target): void {
+		const what = { note: 'Open this note', folder: 'Show this folder in the file explorer', tag: 'Search for this tag' }[target.kind];
+		const link = parent.createEl('a', { cls: target.kind === 'tag' ? 'butler-tag-link' : 'internal-link', text, href: '#', attr: { 'aria-label': what } });
+		link.addEventListener('click', (event) => {
+			// In a card's title, a click would also fold the card.
+			event.preventDefault();
+			event.stopPropagation();
+			this.openTarget(target, event);
+		});
+	}
+
+	private openTarget({ kind, to }: Target, event: MouseEvent): void {
+		const { vault, workspace } = this.app;
+		if (kind === 'tag') {
+			const search = this.corePlugin('global-search');
+			if (search?.openGlobalSearch) search.openGlobalSearch(`tag:${to}`);
+			else new Notice('Turn on the core plugin Search to look for tags.');
+			return;
+		}
+		const file = vault.getAbstractFileByPath(to);
+		if (!file) new Notice(`${to} is no longer there.`);
+		else if (file instanceof TFile) void workspace.getLeaf(Keymap.isModEvent(event)).openFile(file);
+		else {
+			const explorer = this.corePlugin('file-explorer');
+			if (explorer?.revealInFolder) explorer.revealInFolder(file);
+			else new Notice('Turn on the core plugin Files to show folders.');
+		}
+	}
+
+	/** Obsidian has no public way to show a folder or start a search, so this checks that it is there. */
+	private corePlugin(id: string): { revealInFolder?(file: unknown): void; openGlobalSearch?(query: string): void } | null {
+		const { internalPlugins } = this.app as unknown as { internalPlugins?: { getEnabledPluginById?(id: string): object | null } };
+		return internalPlugins?.getEnabledPluginById?.(id) ?? null;
 	}
 
 	private showThinking(chunk: string): void {

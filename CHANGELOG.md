@@ -1,7 +1,8 @@
 # Changelog
 
-## 1.2.2
+## 1.3.0
 
+- Notes, folders and tags that Butler mentions are links. Click one to open the note, show the folder in the file explorer, or search for the tag. This works in replies, in what Butler says it did, and on cards. Only things that exist in your vault become links.
 - The reasoning of models that always think, such as qwen3:4b, no longer appears as part of the answer.
 - Models can add a line to a note directly. New tasks and list items follow the style of the list.
 - Models on your computer are shown notes whose name fits your message, so “add bread to my shopping list” finds Shopping.md.

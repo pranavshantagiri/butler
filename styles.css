@@ -154,6 +154,16 @@
 }
 
 .butler-notice,
+.butler-tag-link {
+	color: var(--tag-color);
+	text-decoration: none;
+}
+
+.butler-tag-link:hover {
+	color: var(--tag-color-hover);
+	text-decoration: underline;
+}
+
 .butler-activity {
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller);

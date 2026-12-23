@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1
+
+- When a model says it will do something and then stops, Butler asks it once more. If it still does nothing, Butler tells you that nothing was changed.
+- Butler can group the lines of a note under a heading for each tag. It moves the lines itself, so even a small model cannot lose or change one.
+- Models can rewrite a whole note in one step. The card says how many old lines would be changed or removed.
+- Butler tells you when a local model answered without reading a long open note.
+
 ## 1.2.0
 
 - Butler knows which note is open and what you selected in it, so you can ask about “this note”. Labels above the message box show what goes along, and you can leave it out.

@@ -1,5 +1,6 @@
 import { ToolOutcome } from './agent';
 import { diffLines, DiffLine } from './diff';
+import { groupByTag } from './group';
 import { checkInsideRoot, cleanVaultPath, extensionOf, isTextFile, listProjectFolder, readProjectText } from './paths';
 import { errorText, ToolCall, ToolSchema } from './types';
 import { Change, ChangeLog, UndoFiles } from './undo';
@@ -78,6 +79,11 @@ const VAULT_TOOLS: ToolSchema[] = [
 		old_text: text('Text to replace, copied exactly. It must appear only once in the note.'),
 		new_text: text('Text to put in its place.'),
 	}),
+	schema('rewrite_note', 'Replace the whole text of a note, to reorganize or reformat it. Read the note first.', {
+		path: text('Path of the note.'),
+		content: text('The whole new text of the note. Keep everything the user did not ask to remove.'),
+	}),
+	schema('group_by_tag', 'Sort the lines of a note into sections, one heading for each tag. Nothing is lost.', { path: text('Path of the note.') }),
 	schema('move', 'Move or rename a file or folder. Never overwrites.', {
 		from: text('Current path.'),
 		to: text('Full new path, including the name.'),
@@ -115,6 +121,9 @@ interface ToolOptions {
 }
 
 export class Tools {
+	/** A change was made or answered by the user. */
+	settled = false;
+
 	constructor(private readonly options: ToolOptions) {}
 
 	schemas(): ToolSchema[] {
@@ -173,6 +182,10 @@ export class Tools {
 				return this.submit(await this.proposeNote(string('path'), string('content')));
 			case 'edit_note':
 				return this.submit(await this.proposeEdit(string('path'), string('old_text'), string('new_text')));
+			case 'rewrite_note':
+				return this.submit(await this.proposeRewrite(string('path'), string('content')));
+			case 'group_by_tag':
+				return this.submit(await this.proposeGroups(string('path')));
 			case 'move':
 				return this.submit(await this.proposeMove(string('from'), string('to')));
 			case 'delete':
@@ -185,6 +198,7 @@ export class Tools {
 	private async submit(proposal: Proposal): Promise<string> {
 		const isNew = proposal.kind === 'create' || proposal.kind === 'folder';
 		const approved = (isNew && this.options.autoApplyNew()) || (await this.options.approve(proposal));
+		this.settled = true;
 		if (!approved) throw new Error('Rejected by user. Do not try this change again.');
 		let done: string;
 		try {
@@ -331,6 +345,30 @@ export class Tools {
 		}
 		if (oldText === newText) throw new Error('new_text is the same as old_text, so nothing would change.');
 		return this.proposeReplace(path, before, before.slice(0, at) + newText + before.slice(at + oldText.length));
+	}
+
+	private async proposeRewrite(input: string, content: string): Promise<Proposal> {
+		const path = await this.existingFile(input);
+		const before = (await this.options.vault.read(path)) ?? '';
+		if (!content.trim()) throw new Error('The new text is empty. Send the whole new text of the note.');
+		const after = before.includes('\r\n') ? content.replace(/\r?\n/g, '\r\n') : content;
+		if (after === before) throw new Error('The new text is the same as the old one, so nothing would change.');
+		const proposal = this.proposeReplace(path, before, after);
+		// Models tend to leave things out when they write a long note again.
+		const kept = new Set(after.split(/\r?\n/).map((line) => line.trim()));
+		const gone = before.split(/\r?\n/).filter((line) => line.trim() && !kept.has(line.trim())).length;
+		if (gone) proposal.note = `Rewrites the whole note. ${gone} ${gone === 1 ? 'line' : 'lines'} of the old text will be changed or removed.`;
+		return proposal;
+	}
+
+	private async proposeGroups(input: string): Promise<Proposal> {
+		const path = await this.existingFile(input);
+		const before = (await this.options.vault.read(path)) ?? '';
+		const { text: after, sections, several } = groupByTag(before);
+		if (after === before) throw new Error('The note is already grouped by tag.');
+		const proposal = this.proposeReplace(path, before, after);
+		proposal.note = `Moves the lines into ${sections} ${sections === 1 ? 'section' : 'sections'} without changing them.${several ? ` ${several} with more than one tag ${several === 1 ? 'goes' : 'go'} under the first one.` : ''}`;
+		return proposal;
 	}
 
 	/** Replaces a whole file, as long as it still holds the text the card was made from. */

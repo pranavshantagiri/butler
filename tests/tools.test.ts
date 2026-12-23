@@ -111,6 +111,33 @@ describe('changing', () => {
 		expect((await run('edit_note', { path: 'Notes/Day.md', old_text: '', new_text: 'x' })).text).toContain('empty');
 	});
 
+	it('rewrites a whole note and says what goes missing', async () => {
+		expect((await run('rewrite_note', { path: 'win.md', content: 'c\nb' })).ok).toBe(true);
+		expect(vault.tree()['win.md']).toBe('c\r\nb');
+		expect(cards[0]!.note).toContain('1 line of');
+		expect((await run('rewrite_note', { path: 'win.md', content: ' ' })).text).toContain('empty');
+		expect(cards).toHaveLength(1);
+		await log.undoLast(vault);
+		expect(vault.tree()).toEqual(start);
+	});
+
+	it('groups by tag only when approved, and undoes it', async () => {
+		const note = '- a #x\n- b #y\n- c #x #y\n';
+		fs.writeFileSync(path.join(root, 'tags.md'), note);
+		answer = () => false;
+		expect(tools.settled).toBe(false);
+		expect((await run('group_by_tag', { path: 'tags' })).text).toContain('Rejected');
+		expect(tools.settled).toBe(true);
+		expect(vault.tree()['tags.md']).toBe(note);
+		answer = () => true;
+		expect((await run('group_by_tag', { path: 'tags' })).ok).toBe(true);
+		expect(vault.tree()['tags.md']).toBe('## x\n\n- a #x\n- c #x #y\n\n## y\n\n- b #y\n');
+		expect((await run('group_by_tag', { path: 'tags' })).text).toContain('already grouped');
+		expect((await run('group_by_tag', { path: 'win.md' })).text).toContain('no tags');
+		await log.undoLast(vault);
+		expect(vault.tree()['tags.md']).toBe(note);
+	});
+
 	it('refuses when the file changed while the card was open', async () => {
 		answer = () => (fs.writeFileSync(path.join(root, 'win.md'), 'mine'), true);
 		for (const [name, args] of [

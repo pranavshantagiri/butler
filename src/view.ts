@@ -30,6 +30,7 @@ const STOP_MESSAGES: Partial<Record<StopReason, string>> = {
 	'too-long': 'The reply hit the length limit and was cut off. Nothing from it was run. Start a new chat or raise the context length in the settings.',
 	'too-many-rounds': 'Stopped after 15 rounds. Send “continue” to go on.',
 	'repeated-failure': 'Stopped because the same step failed twice.',
+	'only-promised': 'Nothing was changed. The model said it would do this, but did not, even when asked again. A larger model is more likely to manage it.',
 };
 
 const CARD_LABELS: Record<Proposal['kind'], string> = {
@@ -57,7 +58,7 @@ interface Choice {
 }
 
 /** Builds the message for a context size, with the text of added notes or only their paths. */
-type MakeRequest = (context: number, withText: boolean, local: boolean) => Promise<string>;
+type MakeRequest = (context: number, withText: boolean, local: boolean, canRead: boolean) => Promise<string>;
 
 /** Coding agents manage their own context. This only limits a selection. */
 const AGENT_CONTEXT = 32_000;
@@ -84,6 +85,10 @@ export class ButlerView extends ItemView {
 	private items: ChatItem[] = [];
 	/** Notes the user added to the next message. */
 	private added: string[] = [];
+	/** The open note, if only its name went along because it is long. */
+	private unread = '';
+	/** The last note the user was told this about. */
+	private toldUnread = '';
 	/** The open note the user does not want to send. */
 	private leftOut = '';
 	private sentSelection = '';
@@ -523,14 +528,15 @@ export class ButlerView extends ItemView {
 		this.saveChat();
 		const { undone } = this;
 		this.undone = false;
-		const request = async (context: number, withText: boolean, local: boolean): Promise<string> => {
+		const request = async (context: number, withText: boolean, local: boolean, canRead: boolean): Promise<string> => {
 			const selection = open?.selection ? `${open.path}\n${open.selection}` : '';
 			const sameSelection = selection !== '' && selection === this.sentSelection;
 			this.sentSelection = selection;
 			// On this computer the note itself costs nothing, and small models often forget to read it.
 			const whole = open && local && !added.includes(open.path) ? await this.plugin.vault.read(open.path) : null;
 			const short = whole !== null && whole.length <= SHORT_NOTE_CHARS;
-			const full = open && short ? { ...open, text: whole } : open;
+			const full = open && short ? { ...open, text: whole } : open && whole !== null && !open.selection ? { ...open, textLeftOut: canRead } : open;
+			this.unread = open && full?.textLeftOut ? open.path : '';
 			const sent = open && short ? `${open.path}\n${whole}` : '';
 			const sameText = sent !== '' && sent === this.sentText;
 			if (sent) this.sentText = sent;
@@ -567,7 +573,7 @@ export class ButlerView extends ItemView {
 		const { think, numCtx } = this.plugin.settings;
 		const context = contextFor(server, model, numCtx);
 		const surroundings = await this.plugin.surroundings();
-		this.history.push({ role: 'user', content: await request(context, true, server.local && !/[-:]cloud$/i.test(model.name)) });
+		this.history.push({ role: 'user', content: await request(context, true, server.local && !/[-:]cloud$/i.test(model.name), model.tools) });
 		const run = () =>
 			runAgent({
 				systemPrompt: systemPrompt(model.tools, surroundings),
@@ -595,6 +601,8 @@ export class ButlerView extends ItemView {
 					}
 				},
 				execute: (call) => tools.execute(call),
+				settled: () => tools.settled,
+				onRetry: () => this.addActivity('Nothing was done yet, so Butler asked again'),
 				onText: (chunk) => this.showReply(chunk),
 				onReply: () => this.finishReply(),
 			});
@@ -612,6 +620,12 @@ export class ButlerView extends ItemView {
 		if (reason === 'done' && !last?.content.trim()) this.addNotice('The model sent an empty reply.');
 		const message = STOP_MESSAGES[reason];
 		if (message) this.addNotice(message);
+		const start = this.history.map((m) => m.role).lastIndexOf('user');
+		const usedTools = this.history.slice(start).some((m) => m.role === 'tool');
+		if (reason === 'done' && this.unread && !usedTools && this.toldUnread !== this.unread) {
+			this.toldUnread = this.unread;
+			this.addNotice(`The model answered without reading ${baseName(this.unread)}, which is too long to send along each time. To include its text, type @ and choose it.`);
+		}
 	}
 
 	// Coding agents
@@ -669,7 +683,7 @@ export class ButlerView extends ItemView {
 		await vault.saveOpenEditors();
 		const before = await takeSnapshot(vault.root, vault.configDir, this.snapshot);
 		try {
-			const message = await request(AGENT_CONTEXT, false, false);
+			const message = await request(AGENT_CONTEXT, false, false, true);
 			const preamble = fresh ? agentPreamble(await this.plugin.surroundings(), this.history) : '';
 			this.agentKnowsChat = true;
 			// Kept so that a model or another agent can go on with this chat.
@@ -840,6 +854,7 @@ export class ButlerView extends ItemView {
 		this.sentSelection = '';
 		this.sentText = '';
 		this.leftOut = '';
+		this.toldUnread = '';
 		this.lastReply = null;
 		this.closeAgent();
 		this.messagesEl.empty();

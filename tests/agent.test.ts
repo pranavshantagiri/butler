@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AgentOptions, runAgent, trimHistory } from '../src/agent';
+import { AgentOptions, onlyPromises, runAgent, trimHistory } from '../src/agent';
 import { ChatMessage, ChatResult, ToolCall } from '../src/types';
 
 const reply = (extra: Partial<ChatResult> = {}): ChatResult => ({ content: '', thinking: '', toolCalls: [], truncated: false, ...extra });
@@ -82,6 +82,43 @@ describe('runAgent', () => {
 		});
 		expect(await runAgent(options)).toBe('stopped');
 		expect(history[1]).toEqual({ role: 'assistant', content: 'half' });
+	});
+});
+
+describe('a reply that only promises', () => {
+	const promise = "I'll make the note structure with sections for each tag using headings. Let me process that.";
+	const tools = [{ type: 'function', function: { name: 'a', description: '', parameters: { type: 'object', properties: {}, required: [] } } }] as AgentOptions['tools'];
+
+	it('is asked once more, without leaving a trace in the history', async () => {
+		const sent: ChatMessage[][] = [];
+		const { options, history, ran } = setup([], { tools });
+		const replies = [reply({ content: promise }), reply({ toolCalls: [call('a')] }), reply({ content: 'Done.' })];
+		options.chat = async (messages) => (sent.push(messages), replies[sent.length - 1]!);
+		expect(await runAgent(options)).toBe('done');
+		expect(ran).toEqual(['a']);
+		expect(sent[1]![1]!.content).toContain('Do this now');
+		expect(history.map((m) => m.content)).toEqual(['go', '', 'result', 'Done.']);
+	});
+
+	it('is reported when asking again does not help', async () => {
+		const { options, history } = setup([reply({ content: promise })], { tools });
+		expect(await runAgent(options)).toBe('only-promised');
+		expect(history).toHaveLength(2);
+	});
+
+	it('is left alone without tools, or once a change was answered', async () => {
+		expect(await runAgent(setup([reply({ content: promise })]).options)).toBe('done');
+		expect(await runAgent(setup([reply({ content: promise })], { tools, settled: () => true }).options)).toBe('done');
+	});
+
+	it('is told apart from answers, offers and questions', () => {
+		for (const text of [promise, 'I\u2019ll create the sections for you.', 'Very good, sir. I shall read the note first.', 'Let me look:']) {
+			expect(onlyPromises(text), text).toBe(true);
+		}
+		for (const text of [
+			'', 'The budget is 4200.', "I'll group them by tag. Shall I go ahead?", 'Let me know if you want more.', "I'll be happy to help.",
+			"I'll do it once you add the note.", 'I will not change it.', "If you add the note, I'll sort it once you are ready.",
+		]) expect(onlyPromises(text), text).toBe(false);
 	});
 });
 

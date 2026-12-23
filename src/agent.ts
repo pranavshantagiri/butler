@@ -12,7 +12,7 @@ export interface ToolOutcome {
 	text: string;
 }
 
-export type StopReason = 'done' | 'stopped' | 'too-long' | 'too-many-rounds' | 'repeated-failure';
+export type StopReason = 'done' | 'stopped' | 'too-long' | 'too-many-rounds' | 'repeated-failure' | 'only-promised';
 
 export interface AgentOptions {
 	systemPrompt: string;
@@ -24,20 +24,44 @@ export interface AgentOptions {
 	signal: AbortSignal;
 	chat(messages: ChatMessage[], maxTokens: number, onText: (chunk: string) => void): Promise<ChatResult>;
 	execute(call: ToolCall): Promise<ToolOutcome>;
+	/** Whether a change was already made or answered, so the model must not be pushed to act again. */
+	settled?(): boolean;
 	onText?(chunk: string): void;
 	/** Called after each reply, before its tool calls run. */
 	onReply?(): void;
+	/** Called when a reply only says what the model will do, before it is asked once more. */
+	onRetry?(): void;
+}
+
+const DO_IT_NOW = '\n\n(Do this now by calling a tool. Do not only say that you will.)';
+
+/** Whether a reply ends by saying that the work comes next, though no tool was called. */
+export function onlyPromises(reply: string): boolean {
+	const text = reply.trim().replace(/\u2019/g, "'");
+	// A question waits for the user, and so does an offer.
+	if (!text || text.endsWith('?')) return false;
+	const end = text.split(/(?<=[.!:\u2026])\s+|\n+/).filter(Boolean).slice(-2);
+	return end.some(
+		(sentence) =>
+			/\b(?:I'll|I will|I shall|I'm going to|I am going to|let me)\s+(?!not\b|never\b|know\b|be (?:happy|glad|able|here)\b|need\b|wait\b)/i.test(sentence) &&
+			!/\b(?:if|once|when|whenever|unless|until|after) you\b|\bnext time\b/i.test(sentence),
+	);
 }
 
 export async function runAgent(options: AgentOptions): Promise<StopReason> {
 	const { history, tools, signal } = options;
 	const failures = new Map<string, number>();
+	let urged = false;
 	const schemaTokens = tools.length ? estimateTokens(JSON.stringify(tools)) : 0;
 
 	for (let round = 0; round < MAX_ROUNDS; round++) {
 		if (signal.aborted) return 'stopped';
 		const system: ChatMessage = { role: 'system', content: options.systemPrompt };
 		const messages = trimHistory([system, ...history], Math.floor(options.context * TRIM_AT) - schemaTokens);
+		if (urged) {
+			const request = messages.map((m) => m.role).lastIndexOf('user');
+			if (request >= 0) messages[request] = { ...messages[request]!, content: messages[request]!.content + DO_IT_NOW };
+		}
 		const room = options.context - schemaTokens - totalTokens(messages);
 
 		let partial = '';
@@ -54,6 +78,15 @@ export async function runAgent(options: AgentOptions): Promise<StopReason> {
 			throw error;
 		}
 
+		// Small models often say what they will do and stop there. A change that was answered is not asked for again.
+		const promised = tools.length > 0 && !options.settled?.() && !reply.truncated && !reply.toolCalls.length && onlyPromises(reply.content);
+		if (promised && !urged) {
+			urged = true;
+			options.onReply?.();
+			options.onRetry?.();
+			continue;
+		}
+
 		const calls = reply.truncated ? [] : reply.toolCalls.map((call) => ({ ...call, id: call.id || newCallId() }));
 		history.push({
 			role: 'assistant',
@@ -64,7 +97,7 @@ export async function runAgent(options: AgentOptions): Promise<StopReason> {
 		});
 		options.onReply?.();
 		if (reply.truncated) return 'too-long';
-		if (!calls.length) return 'done';
+		if (!calls.length) return promised ? 'only-promised' : 'done';
 
 		let stop: StopReason | null = null;
 		for (const call of calls) {

@@ -8,6 +8,8 @@ export interface OpenNote {
 	selection: string;
 	/** The whole note, when it is included. */
 	text?: string;
+	/** The note is too long to include, and the model can read it. */
+	textLeftOut?: boolean;
 }
 
 /** Added text uses at most this share of the context, and never more than the cap. */
@@ -85,6 +87,7 @@ export function buildRequest({ text, today, open, sameSelection, sameText, notes
 		lines.push(`Open note: ${open.path}`);
 		if (open.text !== undefined && sameText) lines.push('Its text has not changed since it was last included.');
 		else if (open.text !== undefined) lines.push('Its text:', '<note>', take(open.text, notes.length + 1), '</note>');
+		else if (open.textLeftOut) lines.push('Its text is not included. Use read_note to see it.');
 		if (open.selection && sameSelection) lines.push('The same text as before is selected in it.');
 		else if (open.selection) lines.push('Text selected in it:', '<selection>', take(open.selection, notes.length + 1), '</selection>');
 	}

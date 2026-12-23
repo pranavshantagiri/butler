@@ -13,6 +13,7 @@ it('names the open note and sends a selection only once', () => {
 	expect(buildRequest({ ...base, open: { path: 'A.md', selection: '' } })).toContain('Open note: A.md\n</context>\n\nDo it');
 	const whole = { path: 'A.md', selection: '', text: 'all of it' };
 	expect(buildRequest({ ...base, open: whole })).toContain('<note>\nall of it\n</note>');
+	expect(buildRequest({ ...base, open: { path: 'A.md', selection: '', textLeftOut: true } })).toContain('Use read_note');
 	expect(buildRequest({ ...base, open: whole, sameText: true })).not.toContain('all of it');
 	expect(buildRequest({ ...base, open })).toContain('<selection>\npick me\n</selection>');
 	const again = buildRequest({ ...base, open, sameSelection: true });

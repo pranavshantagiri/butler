@@ -3,7 +3,7 @@ import { App, FuzzyMatch, FuzzySuggestModal, FileView, ItemView, MarkdownView, M
 import { AcpAgent, AgentOption, AgentToolCall, PermissionOption } from './acp';
 import { runAgent, StopReason } from './agent';
 import { Chat, ChatItem, chatTitle } from './chats';
-import { addedChars, agentPreamble, buildRequest, OpenNote, SHORT_NOTE_CHARS, systemPrompt } from './context';
+import { addedChars, agentPreamble, buildRequest, namedNotes, OpenNote, SHORT_NOTE_CHARS, systemPrompt } from './context';
 import { diffLines, DiffLine } from './diff';
 import { parseReply, Part } from './format';
 import type ButlerPlugin from './main';
@@ -30,7 +30,7 @@ const STOP_MESSAGES: Partial<Record<StopReason, string>> = {
 	'too-long': 'The reply hit the length limit and was cut off. Nothing from it was run. Start a new chat or raise the context length in the settings.',
 	'too-many-rounds': 'Stopped after 15 rounds. Send “continue” to go on.',
 	'repeated-failure': 'Stopped because the same step failed twice.',
-	'only-promised': 'Nothing was changed. The model said it would do this, but did not, even when asked again. A larger model is more likely to manage it.',
+	'only-promised': 'Nothing was changed. The model did not do this, even when asked again. A larger model is more likely to manage it.',
 };
 
 const CARD_LABELS: Record<Proposal['kind'], string> = {
@@ -546,7 +546,9 @@ export class ButlerView extends ItemView {
 					return content === null ? { path } : { path, text: content };
 				}),
 			);
-			return buildRequest({ text, today: this.plugin.today(), open: full, sameSelection, sameText, notes, undone, maxChars: addedChars(context) });
+			const others = local && canRead ? this.plugin.vault.textFiles().map(({ path }) => path) : [];
+			const named = namedNotes(text, others.filter((path) => path !== open?.path && !added.includes(path)));
+			return buildRequest({ text, today: this.plugin.today(), open: full, sameSelection, sameText, notes, named, undone, maxChars: addedChars(context) });
 		};
 		await this.task(async (signal) => {
 			if ('agent' in selected) await this.runCodingAgent(selected.agent, request, text, signal);
@@ -604,7 +606,7 @@ export class ButlerView extends ItemView {
 				settled: () => tools.settled,
 				onRetry: () => this.addActivity('Nothing was done yet, so Butler asked again'),
 				onText: (chunk) => this.showReply(chunk),
-				onReply: () => this.finishReply(),
+				onReply: (content) => this.finishReply(content),
 			});
 		let reason: StopReason;
 		try {
@@ -1139,9 +1141,11 @@ export class ButlerView extends ItemView {
 		this.thinking.add(chunk);
 	}
 
-	private finishReply(): void {
+	/** The whole reply can be shorter than what was shown, if reasoning was taken out of it. */
+	private finishReply(whole?: string): void {
 		if (this.reply) {
 			this.reply.finish();
+			if (whole !== undefined) this.reply.replace(whole);
 			const { el, text } = this.reply;
 			this.items.push({ kind: 'assistant', text });
 			this.lastReply = { el, text };
@@ -1208,6 +1212,13 @@ class StreamedText {
 	finish(): void {
 		window.clearTimeout(this.timer);
 		this.draw();
+	}
+
+	replace(text: string): void {
+		if (text.trim() === this.text.trim()) return;
+		this.text = text;
+		this.format?.(this.el, text);
+		this.onDraw();
 	}
 }
 

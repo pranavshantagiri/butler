@@ -96,7 +96,7 @@ describe('a reply that only promises', () => {
 		options.chat = async (messages) => (sent.push(messages), replies[sent.length - 1]!);
 		expect(await runAgent(options)).toBe('done');
 		expect(ran).toEqual(['a']);
-		expect(sent[1]![1]!.content).toContain('Do this now');
+		expect(sent[1]![1]!.content).toContain('make it now by calling a tool');
 		expect(history.map((m) => m.content)).toEqual(['go', '', 'result', 'Done.']);
 	});
 
@@ -104,6 +104,8 @@ describe('a reply that only promises', () => {
 		const { options, history } = setup([reply({ content: promise })], { tools });
 		expect(await runAgent(options)).toBe('only-promised');
 		expect(history).toHaveLength(2);
+		const other = setup([reply({ content: promise }), reply({ content: 'It is easy. You can do it.' })], { tools });
+		expect(await runAgent(other.options)).toBe('only-promised');
 	});
 
 	it('is left alone without tools, or once a change was answered', async () => {
@@ -112,11 +114,11 @@ describe('a reply that only promises', () => {
 	});
 
 	it('is told apart from answers, offers and questions', () => {
-		for (const text of [promise, 'I\u2019ll create the sections for you.', 'Very good, sir. I shall read the note first.', 'Let me look:']) {
+		for (const text of [promise, 'I\u2019ll create the sections for you.', 'Very good, sir. I shall read the note first.', 'Let me look:', 'None of the provided functions can be used to add bread. Let me know if you need help!']) {
 			expect(onlyPromises(text), text).toBe(true);
 		}
 		for (const text of [
-			'', 'The budget is 4200.', "I'll group them by tag. Shall I go ahead?", 'Let me know if you want more.', "I'll be happy to help.",
+			'', 'The budget is 4200.', 'No tools are needed. It is Paris.', 'None of the books are listed.', "I'll group them by tag. Shall I go ahead?", 'Let me know if you want more.', "I'll be happy to help.",
 			"I'll do it once you add the note.", 'I will not change it.', "If you add the note, I'll sort it once you are ready.",
 		]) expect(onlyPromises(text), text).toBe(false);
 	});

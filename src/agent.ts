@@ -27,20 +27,23 @@ export interface AgentOptions {
 	/** Whether a change was already made or answered, so the model must not be pushed to act again. */
 	settled?(): boolean;
 	onText?(chunk: string): void;
-	/** Called after each reply, before its tool calls run. */
-	onReply?(): void;
+	/** Called with each whole reply, before its tool calls run. */
+	onReply?(content: string): void;
 	/** Called when a reply only says what the model will do, before it is asked once more. */
 	onRetry?(): void;
 }
 
-const DO_IT_NOW = '\n\n(Do this now by calling a tool. Do not only say that you will.)';
+const DO_IT_NOW = '\n\n(If this asks for a change, make it now by calling a tool. Do not only say that you will.)';
 
-/** Whether a reply ends by saying that the work comes next, though no tool was called. */
+/** Whether a reply ends by saying that the work comes next, or only says that no tool fits. */
 export function onlyPromises(reply: string): boolean {
 	const text = reply.trim().replace(/\u2019/g, "'");
 	// A question waits for the user, and so does an offer.
 	if (!text || text.endsWith('?')) return false;
-	const end = text.split(/(?<=[.!:\u2026])\s+|\n+/).filter(Boolean).slice(-2);
+	const sentences = text.split(/(?<=[.!:\u2026])\s+|\n+/).filter((s) => s && !/^(?:let me know|feel free|please let)\b/i.test(s));
+	// Small models also give up at once, though a tool for it is there.
+	if (sentences.length === 1 && /^(?:none of|no|there (?:is|are) no)\b.*\b(?:tools?|functions?)\b/i.test(text)) return true;
+	const end = sentences.slice(-2);
 	return end.some(
 		(sentence) =>
 			/\b(?:I'll|I will|I shall|I'm going to|I am going to|let me)\s+(?!not\b|never\b|know\b|be (?:happy|glad|able|here)\b|need\b|wait\b)/i.test(sentence) &&
@@ -52,6 +55,7 @@ export async function runAgent(options: AgentOptions): Promise<StopReason> {
 	const { history, tools, signal } = options;
 	const failures = new Map<string, number>();
 	let urged = false;
+	let actedSince = false;
 	const schemaTokens = tools.length ? estimateTokens(JSON.stringify(tools)) : 0;
 
 	for (let round = 0; round < MAX_ROUNDS; round++) {
@@ -82,7 +86,7 @@ export async function runAgent(options: AgentOptions): Promise<StopReason> {
 		const promised = tools.length > 0 && !options.settled?.() && !reply.truncated && !reply.toolCalls.length && onlyPromises(reply.content);
 		if (promised && !urged) {
 			urged = true;
-			options.onReply?.();
+			options.onReply?.(reply.content);
 			options.onRetry?.();
 			continue;
 		}
@@ -95,9 +99,10 @@ export async function runAgent(options: AgentOptions): Promise<StopReason> {
 			...(calls.length ? { toolCalls: calls } : {}),
 			...(reply.raw && !reply.truncated ? { raw: reply.raw } : {}),
 		});
-		options.onReply?.();
+		options.onReply?.(reply.content);
 		if (reply.truncated) return 'too-long';
-		if (!calls.length) return promised ? 'only-promised' : 'done';
+		if (!calls.length) return promised || (urged && !actedSince) ? 'only-promised' : 'done';
+		actedSince = true;
 
 		let stop: StopReason | null = null;
 		for (const call of calls) {

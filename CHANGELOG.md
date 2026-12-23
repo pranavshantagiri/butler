@@ -5,7 +5,8 @@
 - The reasoning of models that always think, such as qwen3:4b, no longer appears as part of the answer.
 - Models can add a line to a note directly. New tasks and list items follow the style of the list.
 - Models on your computer are shown notes whose name fits your message, so “add bread to my shopping list” finds Shopping.md.
-- When a model wrongly says it has no tool for a request, Butler asks it once more.
+- When a model wrongly says it has no tool for a request, or asks for a note it could read itself, Butler asks it once more.
+- Tool calls that a small model writes as plain text now run, with the same approval cards.
 - Edits take less back and forth, thanks to clearer instructions.
 - Ollama frees a model's memory after 10 minutes without use instead of 30.
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AgentOptions, onlyPromises, runAgent, trimHistory } from '../src/agent';
+import { AgentOptions, onlyPromises, runAgent, trimHistory, writtenCall } from '../src/agent';
 import { ChatMessage, ChatResult, ToolCall } from '../src/types';
 
 const reply = (extra: Partial<ChatResult> = {}): ChatResult => ({ content: '', thinking: '', toolCalls: [], truncated: false, ...extra });
@@ -113,12 +113,23 @@ describe('a reply that only promises', () => {
 		expect(await runAgent(setup([reply({ content: promise })], { tools, settled: () => true }).options)).toBe('done');
 	});
 
+	it('is not confused with a call written as text, which runs', async () => {
+		const { options, history, ran } = setup([reply({ content: '<tool>\n{"name": "a", "arguments": {"q": "x"}}\n</tool>' }), reply({ content: 'Found.' })], { tools });
+		expect(await runAgent(options)).toBe('done');
+		expect(ran).toEqual(['a']);
+		expect(history[1]).toMatchObject({ content: '', toolCalls: [{ name: 'a', args: { q: 'x' } }] });
+		expect(writtenCall('```json\n{"name":"a","arguments":{}}\n```', tools)).toEqual({ name: 'a', args: {} });
+		for (const text of ['{"name":"other","arguments":{}}', 'Use {"name":"a","arguments":{}}', '{"name":"a"}', '{broken}', 'Hi']) expect(writtenCall(text, tools), text).toBeNull();
+	});
+
 	it('is told apart from answers, offers and questions', () => {
-		for (const text of [promise, 'I\u2019ll create the sections for you.', 'Very good, sir. I shall read the note first.', 'Let me look:', 'None of the provided functions can be used to add bread. Let me know if you need help!']) {
+		for (const text of [promise, 'I\u2019ll create the sections for you.', 'Very good, sir. I shall read the note first.', 'Let me look:', 'None of the provided functions can be used to add bread. Let me know if you need help!',
+			"I cannot determine which books are on this list without access to the note's content. Please provide the note's text.",
+			"I don't have access to the file."]) {
 			expect(onlyPromises(text), text).toBe(true);
 		}
 		for (const text of [
-			'', 'The budget is 4200.', 'No tools are needed. It is Paris.', 'None of the books are listed.', "I'll group them by tag. Shall I go ahead?", 'Let me know if you want more.', "I'll be happy to help.",
+			'', 'The budget is 4200.', 'No tools are needed. It is Paris.', 'You cannot read this book without a dictionary.', 'None of the books are listed.', "I'll group them by tag. Shall I go ahead?", 'Let me know if you want more.', "I'll be happy to help.",
 			"I'll do it once you add the note.", 'I will not change it.', "If you add the note, I'll sort it once you are ready.",
 		]) expect(onlyPromises(text), text).toBe(false);
 	});

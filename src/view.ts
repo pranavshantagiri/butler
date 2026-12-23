@@ -1149,8 +1149,11 @@ export class ButlerView extends ItemView {
 			this.reply.finish();
 			if (whole !== undefined) this.reply.replace(whole);
 			const { el, text } = this.reply;
-			this.items.push({ kind: 'assistant', text });
-			this.lastReply = { el, text };
+			// Nothing is left of a tool call that was written as text.
+			if (text.trim()) {
+				this.items.push({ kind: 'assistant', text });
+				this.lastReply = { el, text };
+			} else el.remove();
 		}
 		this.thinking?.finish();
 		this.reply = null;

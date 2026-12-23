@@ -33,9 +33,9 @@ export interface AgentOptions {
 	onRetry?(): void;
 }
 
-const DO_IT_NOW = '\n\n(If this asks for a change, make it now by calling a tool. Do not only say that you will.)';
+const DO_IT_NOW = '\n\n(If this asks for a change, make it now by calling a tool. Do not only say that you will. If you need the text of a note, call read_note.)';
 
-/** Whether a reply ends by saying that the work comes next, or only says that no tool fits. */
+/** Whether a reply ends by saying that the work comes next, or gives up though a tool would help. */
 export function onlyPromises(reply: string): boolean {
 	const text = reply.trim().replace(/\u2019/g, "'");
 	// A question waits for the user, and so does an offer.
@@ -43,6 +43,8 @@ export function onlyPromises(reply: string): boolean {
 	const sentences = text.split(/(?<=[.!:\u2026])\s+|\n+/).filter((s) => s && !/^(?:let me know|feel free|please let)\b/i.test(s));
 	// Small models also give up at once, though a tool for it is there.
 	if (sentences.length === 1 && /^(?:none of|no|there (?:is|are) no)\b.*\b(?:tools?|functions?)\b/i.test(text)) return true;
+	// They also ask for the text of a note that they could read themselves.
+	if (/\b(?:cannot|can't|unable to|do(?:es)? not have|don't have|without) (?:\w+ ){0,8}?(?:access|see|read|view)\b.*\b(?:notes?|text|content|file)\b/i.test(sentences[0] ?? '')) return true;
 	const end = sentences.slice(-2);
 	return end.some(
 		(sentence) =>
@@ -81,6 +83,9 @@ export async function runAgent(options: AgentOptions): Promise<StopReason> {
 			if (signal.aborted) return 'stopped';
 			throw error;
 		}
+
+		const written = reply.truncated || reply.toolCalls.length ? null : writtenCall(reply.content, tools);
+		if (written) reply = { ...reply, content: '', toolCalls: [written], raw: undefined };
 
 		// Small models often say what they will do and stop there. A change that was answered is not asked for again.
 		const promised = tools.length > 0 && !options.settled?.() && !reply.truncated && !reply.toolCalls.length && onlyPromises(reply.content);
@@ -129,6 +134,20 @@ export async function runAgent(options: AgentOptions): Promise<StopReason> {
 		if (stop) return stop;
 	}
 	return 'too-many-rounds';
+}
+
+/** Reads a tool call that a small model wrote as its reply. Only a reply that is nothing else counts. */
+export function writtenCall(reply: string, tools: ToolSchema[]): ToolCall | null {
+	const wrapped = /^(?:<(tool|tool_call|function_call)>\s*([\s\S]*?)\s*<\/\1>|```(?:json)?\s*([\s\S]*?)\s*```|(\{[\s\S]*\}))$/.exec(reply.trim());
+	const json = wrapped?.[2] ?? wrapped?.[3] ?? wrapped?.[4];
+	if (!json) return null;
+	try {
+		const { name, arguments: args } = JSON.parse(json) as { name?: unknown; arguments?: unknown };
+		if (typeof name !== 'string' || !tools.some((tool) => tool.function.name === name)) return null;
+		return args && typeof args === 'object' && !Array.isArray(args) ? { name, args: args as Record<string, unknown> } : null;
+	} catch {
+		return null;
+	}
 }
 
 /** Nine letters and digits, the strictest format any provider asks for. */

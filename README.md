@@ -21,7 +21,7 @@ Your AI assistant for Obsidian. Ask for something in the sidebar, look at the pr
 | Cloud models | OpenAI, Anthropic, Google Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI, any OpenAI-compatible server | Add your key in the settings. |
 | Coding agents | opencode, pi, Claude Code, Codex, Gemini CLI, GitHub Copilot, Qwen Code, Kimi Code, Goose, any program that speaks the [Agent Client Protocol](https://agentclientprotocol.com) | Install the agent and sign in to it once. Butler finds it and lists it with the models. pi, Claude Code and Codex also need a connector, and Butler shows the command for it. |
 
-To start with a local model, install [Ollama](https://ollama.com), run `ollama pull qwen3:8b`, and press refresh in the panel. Models need tool support to work with notes. Others are marked “chat only”, and models that may not fit in your memory are marked too. Very small models often misunderstand requests, so use the largest one your computer runs comfortably.
+To start with a local model, install [Ollama](https://ollama.com), run `ollama pull qwen3:8b`, and press refresh in the panel. Models need tool support to work with notes. Others are marked “chat only”, and models that may not fit in your memory are marked too. Very small models often misunderstand requests, so use the largest one your computer runs comfortably. Without a graphics card, models that always think first, such as `qwen3:4b`, can take minutes. `qwen3:1.7b` is much faster and handles simple edits, but do not rely on it for questions about long notes.
 
 ## Install
 

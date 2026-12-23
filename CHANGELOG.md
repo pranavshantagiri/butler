@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.2
+
+- The reasoning of models that always think, such as qwen3:4b, no longer appears as part of the answer.
+- Models can add a line to a note directly. New tasks and list items follow the style of the list.
+- Models on your computer are told which notes have a name that fits your message, so “add bread to my shopping list” finds Shopping.md.
+- When a model wrongly says it has no tool for a request, Butler asks it once more.
+- Edits take less back and forth, thanks to clearer instructions.
+- Ollama frees a model's memory after 10 minutes without use instead of 30.
+
 ## 1.2.1
 
 - When a model says it will do something and then stops, Butler asks it once more. If it still does nothing, Butler tells you that nothing was changed.

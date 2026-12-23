@@ -38,7 +38,7 @@ Butler needs the desktop app, version 1.11.4 or later.
 - the local servers in your settings, at addresses on your computer
 - cloud services you added a key for, and other servers you added yourself
 
-When you use a cloud model, your messages and the notes it reads are sent to that service. The line under the message box always says where they go. Each message includes the date, the name of the note you have open, the text you selected in it, and the text of notes you added with @. Models on your computer also get the text of a short open note. Your instructions and the place of today's daily note are sent too. You can turn off the open note in the settings. These services need an account and may charge you. Keys are kept in Obsidian’s secret storage, not in the plugin’s settings file.
+When you use a cloud model, your messages and the notes it reads are sent to that service. The line under the message box always says where they go. Each message includes the date, the name of the note you have open, the text you selected in it, and the text of notes you added with @. Models on your computer also get the text of a short open note and the names of notes that match your message. Your instructions and the place of today's daily note are sent too. You can turn off the open note in the settings. These services need an account and may charge you. Keys are kept in Obsidian’s secret storage, not in the plugin’s settings file.
 
 **Saved chats.** Your last 30 chats are kept in `chats.json` in the plugin's folder, including note text a model read. You can turn this off and delete them in the settings.
 

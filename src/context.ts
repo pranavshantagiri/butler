@@ -19,6 +19,8 @@ const MAX_INSTRUCTION_CHARS = 4000;
 const MAX_EARLIER_CHARS = 8000;
 /** A longer open note is left for the model to read when it needs it. */
 export const SHORT_NOTE_CHARS = 6000;
+/** Lower for a note that only seems to be meant. */
+export const NAMED_NOTE_CHARS = 2000;
 
 /**
  * Kept short on purpose: with more rules, small local models start to talk about
@@ -86,11 +88,13 @@ export interface RequestParts {
 	notes: { path: string; text?: string }[];
 	/** Other notes whose names fit the message. */
 	named?: string[];
+	/** The text of the only one, if it is short. */
+	namedText?: string;
 	undone: boolean;
 	maxChars: number;
 }
 
-export function buildRequest({ text, today, open, sameSelection, sameText, notes, named, undone, maxChars }: RequestParts): string {
+export function buildRequest({ text, today, open, sameSelection, sameText, notes, named, namedText, undone, maxChars }: RequestParts): string {
 	// The date stands next to the question because small models overlook it elsewhere.
 	const lines = [`Today is ${today}.`];
 	let left = maxChars;
@@ -114,7 +118,8 @@ export function buildRequest({ text, today, open, sameSelection, sameText, notes
 		if (note.text === undefined) lines.push(`Note to use: ${note.path}`);
 		else lines.push(`<note path="${note.path}">`, take(note.text, notes.length - i), '</note>');
 	});
-	if (named?.length) lines.push(`Other notes with a matching name: ${named.join(', ')}`);
+	if (named?.length) lines.push(`The message seems to name ${named.length === 1 ? 'this other note' : 'one of these other notes'}, not the open one: ${named.join(', ')}`);
+	if (namedText) lines.push(`<note path="${named![0]!}">`, take(namedText, 1), '</note>');
 	return `<context>\n${lines.join('\n')}\n</context>\n\n${text}`;
 }
 

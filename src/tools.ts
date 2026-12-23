@@ -72,7 +72,7 @@ const VAULT_TOOLS: ToolSchema[] = [
 	schema('create_folder', 'Create a folder and any missing parent folders.', { path: text('Path of the folder.') }),
 	schema('create_note', 'Create a new note. Fails if it exists.', {
 		path: text('Path of the note, ending in .md.'),
-		content: text('The whole text of the note.'),
+		content: text('The whole text of the note. Write each task as "- [ ] task".'),
 	}),
 	schema('add_to_note', 'Add text at the end of a note, such as a new task or list item.', {
 		path: text('Path of the note.'),

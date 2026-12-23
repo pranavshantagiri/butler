@@ -3,7 +3,7 @@ import { App, FuzzyMatch, FuzzySuggestModal, FileView, ItemView, MarkdownView, M
 import { AcpAgent, AgentOption, AgentToolCall, PermissionOption } from './acp';
 import { runAgent, StopReason } from './agent';
 import { Chat, ChatItem, chatTitle } from './chats';
-import { addedChars, agentPreamble, buildRequest, namedNotes, OpenNote, SHORT_NOTE_CHARS, systemPrompt } from './context';
+import { addedChars, agentPreamble, buildRequest, NAMED_NOTE_CHARS, namedNotes, OpenNote, SHORT_NOTE_CHARS, systemPrompt } from './context';
 import { diffLines, DiffLine } from './diff';
 import { parseReply, Part } from './format';
 import type ButlerPlugin from './main';
@@ -548,7 +548,9 @@ export class ButlerView extends ItemView {
 			);
 			const others = local && canRead ? this.plugin.vault.textFiles().map(({ path }) => path) : [];
 			const named = namedNotes(text, others.filter((path) => path !== open?.path && !added.includes(path)));
-			return buildRequest({ text, today: this.plugin.today(), open: full, sameSelection, sameText, notes, named, undone, maxChars: addedChars(context) });
+			const only = named.length === 1 ? await this.plugin.vault.read(named[0]!) : null;
+			const namedText = only !== null && only.length <= NAMED_NOTE_CHARS ? only : undefined;
+			return buildRequest({ text, today: this.plugin.today(), open: full, sameSelection, sameText, notes, named, namedText, undone, maxChars: addedChars(context) });
 		};
 		await this.task(async (signal) => {
 			if ('agent' in selected) await this.runCodingAgent(selected.agent, request, text, signal);

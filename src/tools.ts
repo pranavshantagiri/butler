@@ -74,12 +74,16 @@ const VAULT_TOOLS: ToolSchema[] = [
 		path: text('Path of the note, ending in .md.'),
 		content: text('The whole text of the note.'),
 	}),
-	schema('edit_note', 'Replace one piece of text in a note. Read the note first.', {
+	schema('add_to_note', 'Add text at the end of a note, such as a new task or list item.', {
+		path: text('Path of the note.'),
+		text: text('Only the new text.'),
+	}),
+	schema('edit_note', 'Replace one piece of text in a note.', {
 		path: text('Path of the note.'),
 		old_text: text('Text to replace, copied exactly. It must appear only once in the note.'),
 		new_text: text('Text to put in its place.'),
 	}),
-	schema('rewrite_note', 'Replace the whole text of a note, to reorganize or reformat it. Read the note first.', {
+	schema('rewrite_note', 'Replace the whole text of a note, to reorganize or reformat it.', {
 		path: text('Path of the note.'),
 		content: text('The whole new text of the note. Keep everything the user did not ask to remove.'),
 	}),
@@ -182,6 +186,8 @@ export class Tools {
 				return this.submit(await this.proposeNote(string('path'), string('content')));
 			case 'edit_note':
 				return this.submit(await this.proposeEdit(string('path'), string('old_text'), string('new_text')));
+			case 'add_to_note':
+				return this.submit(await this.proposeAddition(string('path'), string('text')));
 			case 'rewrite_note':
 				return this.submit(await this.proposeRewrite(string('path'), string('content')));
 			case 'group_by_tag':
@@ -232,10 +238,21 @@ export class Tools {
 		// Models often leave out the extension.
 		if (path && !vault.find(path)) path = vault.find(`${path}.md`)?.path ?? path;
 		const entry = path ? vault.find(path) : null;
-		if (!entry) throw new Error(`There is no note "${input}". Use search or list_files to find the right path.`);
+		if (!entry) throw new Error(`There is no note "${input}". ${this.similar(input)}`);
 		if (entry.folder) throw new Error(`"${path}" is a folder, not a note.`);
 		if (!isTextFile(path)) throw new Error(`"${path}" is not a text file.`);
 		return path;
+	}
+
+	/** Names notes that share a word with a path that does not exist. */
+	private similar(input: string): string {
+		const words = (input.replace(/\.md$/i, '').split('/').pop() ?? '').toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [];
+		const found = this.options.vault
+			.textFiles()
+			.map(({ path }) => path)
+			.filter((path) => words.some((word) => path.split('/').pop()!.toLowerCase().includes(word)))
+			.slice(0, 5);
+		return found.length ? `Did you mean: ${found.join(', ')}?` : 'Use search or list_files to find the right path.';
 	}
 
 	private project(name: string): Project {
@@ -347,6 +364,13 @@ export class Tools {
 		return this.proposeReplace(path, before, before.slice(0, at) + newText + before.slice(at + oldText.length));
 	}
 
+	private async proposeAddition(input: string, added: string): Promise<Proposal> {
+		const path = await this.existingFile(input);
+		const before = (await this.options.vault.read(path)) ?? '';
+		if (!added.trim()) throw new Error('The text to add is empty.');
+		return this.proposeReplace(path, before, addToEnd(before, added));
+	}
+
 	private async proposeRewrite(input: string, content: string): Promise<Proposal> {
 		const path = await this.existingFile(input);
 		const before = (await this.options.vault.read(path)) ?? '';
@@ -455,6 +479,24 @@ export class Tools {
 			},
 		};
 	}
+}
+
+const LIST_MARK = /^([-*+] (?:\[.\] )?)/;
+
+/** Adds text after the last line. Plain lines continue a list that the note ends with. */
+export function addToEnd(note: string, added: string): string {
+	const newline = note.includes('\r\n') ? '\r\n' : '\n';
+	const body = note.trimEnd();
+	const last = body.split(/\r?\n/).filter((line) => /^\S/.test(line)).pop() ?? '';
+	const mark = LIST_MARK.exec(last)?.[1]?.replace(/\[.\]/, '[ ]');
+	let lines = added.replace(/^(?:\s*\n)+|\s+$/g, '').split(/\r?\n/);
+	const plain = lines.every((line) => /^[^\s#>|`]/.test(line) && !LIST_MARK.test(line) && !/^\d+[.)] /.test(line));
+	if (mark && plain) lines = lines.map((line) => mark + line);
+	if (!body) return lines.join(newline) + newline;
+	// A paragraph or heading needs an empty line before it. List items and single lines do not.
+	const apart = mark ? !LIST_MARK.test(lines[0]!) : lines.length > 1 || /^#/.test(lines[0]!) || /^#/.test(last);
+	const end = note.slice(body.length);
+	return body + newline + (apart ? newline : '') + lines.join(newline) + (end.includes('\n') ? newline : '');
 }
 
 function parentOf(path: string): string {

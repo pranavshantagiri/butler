@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { Proposal, Tools } from '../src/tools';
+import { addToEnd, Proposal, Tools } from '../src/tools';
 import { ChangeLog } from '../src/undo';
 import { DiskVault } from './disk-vault';
 
@@ -109,6 +109,23 @@ describe('changing', () => {
 		expect((await run('edit_note', { path: 'Notes/Day.md', old_text: 'e', new_text: 'x' })).text).toContain('more than once');
 		expect((await run('edit_note', { path: 'Notes/Day.md', old_text: 'zzz', new_text: 'x' })).text).toContain('not found');
 		expect((await run('edit_note', { path: 'Notes/Day.md', old_text: '', new_text: 'x' })).text).toContain('empty');
+	});
+
+	it('adds to the end of a note in the style of its list', async () => {
+		expect((await run('add_to_note', { path: 'win.md', text: 'd' })).ok).toBe(true);
+		expect(vault.tree()['win.md']).toBe('a\r\nb\r\nc\r\nd\r\n');
+		await log.undoLast(vault);
+		expect(vault.tree()).toEqual(start);
+		expect((await run('add_to_note', { path: 'win.md', text: ' ' })).text).toContain('empty');
+		expect(addToEnd('- [x] a #x\n\t- [ ] sub', 'buy milk')).toBe('- [x] a #x\n\t- [ ] sub\n- [ ] buy milk');
+		expect(addToEnd('- a\n', '- b\n- c\n')).toBe('- a\n- b\n- c\n');
+		expect(addToEnd('- a\n', '## More\ntext')).toBe('- a\n\n## More\ntext\n');
+		expect(addToEnd('', 'x')).toBe('x\n');
+	});
+
+	it('suggests notes with a similar name', async () => {
+		expect((await run('add_to_note', { path: 'My day list', text: 'x' })).text).toContain('Did you mean: Notes/Day.md');
+		expect((await run('read_note', { path: 'zebra' })).text).toContain('Use search');
 	});
 
 	it('rewrites a whole note and says what goes missing', async () => {

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { addedChars, agentPreamble, buildRequest, systemPrompt } from '../src/context';
+import { addedChars, agentPreamble, buildRequest, namedNotes, systemPrompt } from '../src/context';
 
 const base = { text: 'Do it', today: 'Wednesday, 2026-12-23', open: null, sameSelection: false, sameText: false, notes: [], undone: false, maxChars: 1000 };
 const around = { dailyNote: 'Daily/2026-12-23.md', instructions: ' Use British English. ' };
@@ -30,6 +30,16 @@ it('keeps added text within the limit and shares it between notes', () => {
 	expect(buildRequest({ ...base, notes: [{ path: 'B.md' }] })).toContain('Note to use: B.md');
 	expect(addedChars(4096)).toBeLessThan(4096 * 4 * 0.31);
 	expect(addedChars(1_000_000)).toBe(40_000);
+});
+
+it('points out notes that the message names', () => {
+	const paths = ['Shopping.md', 'Notes/Meeting notes.md', 'Books/Reading list 2026.md', 'Notes.md', '日记.md', 'a.md'];
+	expect(namedNotes('Add bread to my shopping list', paths)).toEqual(['Shopping.md']);
+	expect(namedNotes('what did the meetings say?', paths)).toEqual(['Notes/Meeting notes.md']);
+	expect(namedNotes('my 2026 reading list', paths)).toEqual(['Books/Reading list 2026.md']);
+	expect(namedNotes('change this note', paths)).toEqual([]);
+	expect(namedNotes('plan', Array.from({ length: 9 }, (_, i) => `${i}/Plan.md`))).toHaveLength(5);
+	expect(buildRequest({ ...base, named: ['Shopping.md'] })).toContain('matching name: Shopping.md');
 });
 
 it('tells the daily note and the instructions', () => {

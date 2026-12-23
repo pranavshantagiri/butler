@@ -42,6 +42,8 @@ export interface ModelInfo {
 	tools: boolean;
 	thinking: boolean;
 	/** The size of a local model in bytes, if the server tells. */
+	/** It thinks before every reply, and asking it not to only mixes the two. */
+	alwaysThinks?: boolean;
 	size?: number;
 	contextLength?: number;
 	maxOutput?: number;

@@ -1,5 +1,6 @@
 import { errorFromPayload, HttpError, isLocalUrl, requestJson, requestLines } from './http';
 import { isCloudModel } from './ollama';
+import { ThinkSplitter } from './think';
 import {
 	ChatMessage,
 	ChatRequest,
@@ -79,6 +80,7 @@ export class OpenAiServer implements ModelServer {
 		const { tools } = request;
 		const result: ChatResult = { content: '', thinking: '', toolCalls: [], truncated: false };
 		const calls = new Map<number, { id?: string; name: string; args: string; extra?: unknown }>();
+		const reply = new ThinkSplitter(request.onText, request.onThinking);
 		let finished = false;
 		try {
 			await requestLines(`${this.url}/chat/completions`, {
@@ -119,8 +121,7 @@ export class OpenAiServer implements ModelServer {
 					}
 					const content = choice.delta?.content;
 					if (content) {
-						result.content += content;
-						request.onText?.(content);
+						reply.add(content);
 					}
 					for (const part of choice.delta?.tool_calls ?? []) {
 						const index = part.index ?? 0;
@@ -152,6 +153,9 @@ export class OpenAiServer implements ModelServer {
 			throw error;
 		}
 		if (!finished) throw new Error(`${this.name} closed the connection before the reply was complete.`);
+		reply.finish();
+		result.content = reply.content;
+		result.thinking += reply.thinking;
 		result.toolCalls = [...calls.entries()]
 			.sort(([a], [b]) => a - b)
 			.map(([, call]) => ({

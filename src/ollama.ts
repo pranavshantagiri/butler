@@ -1,4 +1,5 @@
 import { errorFromPayload, HttpError, requestJson, requestLines } from './http';
+import { ThinkSplitter } from './think';
 import {
 	ChatMessage,
 	ChatRequest,
@@ -52,12 +53,14 @@ export class OllamaServer implements ModelServer {
 			const show = (await requestJson(`${this.url}/api/show`, {
 				body: { model: name },
 				timeoutMs: SHOW_TIMEOUT_MS,
-			})) as { capabilities?: string[]; model_info?: Record<string, unknown> };
+			})) as { capabilities?: string[]; template?: string; model_info?: Record<string, unknown> };
 			const capabilities = show.capabilities;
 			if (capabilities) {
 				info.chat = capabilities.includes('completion');
 				info.tools = capabilities.includes('tools');
 				info.thinking = capabilities.includes('thinking');
+				// Its template opens the reasoning without looking at the switch for it.
+				if (info.thinking && show.template?.includes('<think>') && !/\.Think\b/.test(show.template)) info.alwaysThinks = true;
 			}
 			const length = Object.entries(show.model_info ?? {}).find(([key]) => key.endsWith('.context_length'));
 			if (typeof length?.[1] === 'number') info.contextLength = length[1];
@@ -70,6 +73,7 @@ export class OllamaServer implements ModelServer {
 	async chat(request: ChatRequest): Promise<ChatResult> {
 		const { model, tools, signal } = request;
 		const result: ChatResult = { content: '', thinking: '', toolCalls: [], truncated: false };
+		const reply = new ThinkSplitter(request.onText, request.onThinking);
 		let finished = false;
 		try {
 			await requestLines(`${this.url}/api/chat`, {
@@ -77,14 +81,14 @@ export class OllamaServer implements ModelServer {
 					model: model.name,
 					messages: request.messages.map(toOllamaMessage),
 					stream: true,
-					keep_alive: '30m',
+					keep_alive: '10m',
 					options: {
 						num_ctx: effectiveContext(request.numCtx, model),
 						num_predict: request.maxTokens,
 						temperature: 0.2,
 					},
 					...(tools?.length ? { tools } : {}),
-					...(model.thinking ? { think: request.think } : {}),
+					...(model.thinking ? { think: request.think || model.alwaysThinks === true } : {}),
 					...(request.format ? { format: request.format } : {}),
 				},
 				signal,
@@ -98,8 +102,7 @@ export class OllamaServer implements ModelServer {
 						request.onThinking?.(thinking);
 					}
 					if (content) {
-						result.content += content;
-						request.onText?.(content);
+						reply.add(content);
 					}
 					for (const call of calls ?? []) result.toolCalls.push(fromOllamaCall(call));
 					if (chunk.done) {
@@ -118,6 +121,9 @@ export class OllamaServer implements ModelServer {
 			throw error;
 		}
 		if (!finished) throw new Error('Ollama closed the connection before the reply was complete.');
+		reply.finish();
+		result.content = reply.content;
+		result.thinking += reply.thinking;
 		return result;
 	}
 }

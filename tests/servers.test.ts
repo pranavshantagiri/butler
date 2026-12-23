@@ -64,6 +64,22 @@ describe('checkServerUrl', () => {
 });
 
 describe('Ollama', () => {
+	it('lets models think that cannot do without it', async () => {
+		const url = await serve((path, res, body) => {
+			if (path === '/api/tags') res.end(JSON.stringify({ models: [{ name: 'always' }, { name: 'switch' }] }));
+			else if (path === '/api/show') {
+				const template = body.model === 'always' ? '{{ .Thinking }}<think>' : '{{ if $.Think }}<think>{{ end }}';
+				res.end(JSON.stringify({ capabilities: ['completion', 'thinking'], template }));
+			} else res.end('{"message":{"content":"Hmm.\\n</think>\\n\\nYes"},"done":true}\n');
+		});
+		const ollama = new OllamaServer(url);
+		const [always, able] = await ollama.listModels();
+		expect(await ollama.chat(request({ model: always }))).toMatchObject({ content: 'Yes', thinking: 'Hmm.' });
+		expect(bodies[bodies.length - 1]!.think).toBe(true);
+		await ollama.chat(request({ model: able }));
+		expect(bodies[bodies.length - 1]!.think).toBe(false);
+	});
+
 	it('lists local models with their capabilities and hides cloud ones', async () => {
 		const url = await serve((path, res, body) => {
 			if (path === '/api/tags') {
@@ -96,7 +112,7 @@ describe('Ollama', () => {
 		const result = await new OllamaServer(url).chat(request({ onText: (t) => seen.push(t) }));
 		expect(seen).toEqual(['né', 'w']);
 		expect(result.toolCalls).toEqual([{ name: 't', args: { a: 1 } }]);
-		expect(bodies[0]).toMatchObject({ think: false, keep_alive: '30m', options: { num_ctx: 8192, temperature: 0.2 } });
+		expect(bodies[0]).toMatchObject({ think: false, keep_alive: '10m', options: { num_ctx: 8192, temperature: 0.2 } });
 	});
 
 	it('returns tool results with tool_name', async () => {

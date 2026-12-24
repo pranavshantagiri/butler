@@ -113,6 +113,8 @@ function projectTools(projects: Project[]): ToolSchema[] {
 	];
 }
 
+class RejectedError extends Error {}
+
 interface ToolOptions {
 	vault: VaultPort;
 	log: ChangeLog;
@@ -139,7 +141,7 @@ export class Tools {
 		try {
 			return { ok: true, text: await this.run(call) };
 		} catch (error) {
-			return { ok: false, text: `Error: ${errorText(error)}` };
+			return { ok: false, text: `Error: ${errorText(error)}`, ...(error instanceof RejectedError ? { rejected: true } : {}) };
 		}
 	}
 
@@ -205,7 +207,7 @@ export class Tools {
 		const isNew = proposal.kind === 'create' || proposal.kind === 'folder';
 		const approved = (isNew && this.options.autoApplyNew()) || (await this.options.approve(proposal));
 		this.settled = true;
-		if (!approved) throw new Error('Rejected by user. Do not try this change again.');
+		if (!approved) throw new RejectedError('Rejected by user. Do not try this change again.');
 		let done: string;
 		try {
 			done = await proposal.apply();

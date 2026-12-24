@@ -6,13 +6,17 @@ export const MAX_ROUNDS = 15;
 const TRIM_AT = 0.7;
 const SHORTENED_RESULT_CHARS = 200;
 const MIN_REPLY_TOKENS = 256;
+const OLD_RESULT_CHARS = 600;
+const OLD_ARGUMENT_CHARS = 300;
 
 export interface ToolOutcome {
 	ok: boolean;
 	text: string;
+	/** The user said no. */
+	rejected?: boolean;
 }
 
-export type StopReason = 'done' | 'stopped' | 'too-long' | 'too-many-rounds' | 'repeated-failure' | 'only-promised';
+export type StopReason = 'done' | 'stopped' | 'too-long' | 'too-many-rounds' | 'repeated-failure' | 'only-promised' | 'rejected';
 
 export interface AgentOptions {
 	systemPrompt: string;
@@ -33,7 +37,35 @@ export interface AgentOptions {
 	onRetry?(): void;
 }
 
+/** Said for the model, which would cost another request and sometimes claims that it was done. */
+const AFTER_REJECTION = 'You rejected this change, so I left everything as it was.';
+
 const DO_IT_NOW = '\n\n(If this asks for a change, make it now by calling a tool. Do not only say that you will. If you need the text of a note, call read_note.)';
+
+/**
+ * Shortens files that were read or written for earlier requests. Sending them again
+ * with every message is most of what a long chat costs, and the model can read them again.
+ */
+export function forgetOldFiles(history: ChatMessage[]): ChatMessage[] {
+	const latest = history.map((m) => m.role).lastIndexOf('user');
+	return history.map((message, i) => {
+		if (i >= latest) return message;
+		if (message.role === 'tool' && message.content.length > OLD_RESULT_CHARS) {
+			return { ...message, content: `${message.content.slice(0, OLD_RESULT_CHARS)}\n[The rest is left out. Read it again if you need it.]` };
+		}
+		const long = (value: unknown): value is string => typeof value === 'string' && value.length > OLD_ARGUMENT_CHARS;
+		if (!message.toolCalls?.some((call) => Object.values(call.args ?? {}).some(long))) return message;
+		// Without the raw copy, because that one still holds the whole text.
+		const { raw: _raw, ...rest } = message;
+		return {
+			...rest,
+			toolCalls: message.toolCalls.map((call) => ({
+				...call,
+				args: call.args && Object.fromEntries(Object.entries(call.args).map(([key, value]) => [key, long(value) ? `${value.slice(0, OLD_ARGUMENT_CHARS)} [the rest is left out]` : value])),
+			})),
+		};
+	});
+}
 
 /** Whether a reply ends by saying that the work comes next, or gives up though a tool would help. */
 export function onlyPromises(reply: string): boolean {
@@ -63,7 +95,7 @@ export async function runAgent(options: AgentOptions): Promise<StopReason> {
 	for (let round = 0; round < MAX_ROUNDS; round++) {
 		if (signal.aborted) return 'stopped';
 		const system: ChatMessage = { role: 'system', content: options.systemPrompt };
-		const messages = trimHistory([system, ...history], Math.floor(options.context * TRIM_AT) - schemaTokens);
+		const messages = trimHistory([system, ...forgetOldFiles(history)], Math.floor(options.context * TRIM_AT) - schemaTokens);
 		if (urged) {
 			const request = messages.map((m) => m.role).lastIndexOf('user');
 			if (request >= 0) messages[request] = { ...messages[request]!, content: messages[request]!.content + DO_IT_NOW };
@@ -113,10 +145,11 @@ export async function runAgent(options: AgentOptions): Promise<StopReason> {
 		for (const call of calls) {
 			// Every call needs an answer in the history, even when it does not run.
 			if (signal.aborted) stop = 'stopped';
-			let outcome: ToolOutcome = { ok: false, text: 'Not run: the user stopped the request.' };
+			let outcome: ToolOutcome = { ok: false, text: 'Not run: the user stopped the request or rejected another change.' };
 			if (!stop) {
 				outcome = await options.execute(call);
-				if (!outcome.ok) {
+				if (outcome.rejected) stop = 'rejected';
+				else if (!outcome.ok) {
 					const key = `${call.name} ${stableJson(call.args)}`;
 					const count = (failures.get(key) ?? 0) + 1;
 					failures.set(key, count);
@@ -131,6 +164,7 @@ export async function runAgent(options: AgentOptions): Promise<StopReason> {
 			});
 		}
 		if (signal.aborted) return 'stopped';
+		if (stop === 'rejected') history.push({ role: 'assistant', content: AFTER_REJECTION });
 		if (stop) return stop;
 	}
 	return 'too-many-rounds';

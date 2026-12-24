@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AgentOptions, onlyPromises, runAgent, trimHistory, writtenCall } from '../src/agent';
+import { AgentOptions, forgetOldFiles, onlyPromises, runAgent, trimHistory, writtenCall } from '../src/agent';
 import { ChatMessage, ChatResult, ToolCall } from '../src/types';
 
 const reply = (extra: Partial<ChatResult> = {}): ChatResult => ({ content: '', thinking: '', toolCalls: [], truncated: false, ...extra });
@@ -49,6 +49,13 @@ describe('runAgent', () => {
 		);
 		expect(await runAgent(options)).toBe('repeated-failure');
 		expect(history.filter((m) => m.role === 'tool')).toHaveLength(3);
+	});
+
+	it('ends when the user rejects a change, without asking the model again', async () => {
+		const { options, history } = setup([reply({ toolCalls: [call('a'), call('b')] })], { execute: async () => ({ ok: false, text: 'no', rejected: true }) });
+		expect(await runAgent(options)).toBe('rejected');
+		expect(history.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'tool', 'assistant']);
+		expect(history[3]!.content).toContain('Not run');
 	});
 
 	it('stops after 15 rounds', async () => {
@@ -133,6 +140,21 @@ describe('a reply that only promises', () => {
 			"I'll do it once you add the note.", 'I will not change it.', "If you add the note, I'll sort it once you are ready.",
 		]) expect(onlyPromises(text), text).toBe(false);
 	});
+});
+
+it('sends files from earlier requests only in short', () => {
+	const long = 'x'.repeat(5000);
+	const turn: ChatMessage[] = [
+		{ role: 'user', content: 'q' }, { role: 'assistant', content: '', toolCalls: [call('write', { path: 'a.md', content: long })], raw: { serverId: 's', content: [] } },
+		{ role: 'tool', content: long, toolName: 'write' },
+	];
+	const [, written, read, , current, now] = forgetOldFiles([...turn, ...turn]);
+	expect(written!.toolCalls![0]!.args).toMatchObject({ path: 'a.md' });
+	expect(JSON.stringify(written).length).toBeLessThan(500);
+	expect(written!.raw).toBeUndefined();
+	expect(read!.content.length).toBeLessThan(700);
+	expect([current, now]).toEqual(turn.slice(1));
+	expect(turn[2]!.content).toBe(long);
 });
 
 describe('trimHistory', () => {

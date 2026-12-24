@@ -13,8 +13,18 @@
 }
 
 .butler-header {
-	justify-content: flex-end;
 	padding-bottom: var(--size-4-2);
+}
+
+.butler-title {
+	flex: 1;
+	min-width: 0;
+	padding-inline-start: var(--size-2-3);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: var(--font-ui-small);
+	font-weight: var(--font-medium);
 }
 
 .butler .clickable-icon:disabled {
@@ -38,52 +48,125 @@
 .butler-start {
 	display: flex;
 	flex-direction: column;
-	gap: var(--size-4-2);
 	margin: auto 0;
-	padding: var(--size-4-4) var(--size-4-2);
+	padding: var(--size-4-4) 0;
+}
+
+.butler-start-icon,
+.butler-start-title,
+.butler-start-text,
+.butler-start-heading {
+	padding-inline: var(--size-4-2);
 }
 
 .butler-start-icon {
-	--icon-size: 32px;
+	--icon-size: 28px;
 	--icon-stroke: 1.5px;
 	color: var(--interactive-accent);
 }
 
 .butler-start-title {
+	margin: var(--size-4-2) 0 var(--size-4-3);
 	font-size: var(--font-ui-large);
 	font-weight: var(--font-semibold);
 	line-height: var(--line-height-tight);
-	margin-bottom: var(--size-4-1);
 }
 
-.butler-start-text,
-.butler-start ul {
+.butler-start-text {
+	margin-bottom: var(--size-4-3);
 	color: var(--text-muted);
 	font-size: var(--font-ui-small);
 }
 
-.butler-start ul {
-	margin: 0;
-	padding-inline-start: var(--size-4-4);
-}
-
-.butler-start li + li {
-	margin-top: var(--size-4-1);
+.butler-start-heading {
+	margin: var(--size-4-6) 0 var(--size-4-1);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
 }
 
 .butler-start > .mod-cta {
 	align-self: flex-start;
+	margin: var(--size-4-3) var(--size-4-2) 0;
 }
 
-.butler button.butler-idea {
-	display: block;
+.butler button.butler-start-row {
+	display: flex;
+	align-items: flex-start;
+	justify-content: flex-start;
+	gap: var(--size-4-2);
 	width: 100%;
 	height: auto;
-	padding: var(--size-4-2) var(--size-4-3);
+	padding: var(--size-4-2);
+	border-radius: var(--radius-m);
+	background: none;
+	box-shadow: none;
 	text-align: start;
 	white-space: normal;
-	overflow-wrap: anywhere;
 	color: var(--text-normal);
+}
+
+.butler button.butler-start-row:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.butler button.butler-start-row:focus-visible {
+	box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+}
+
+/* An icon with words beside it, on the start screen and in the list of models */
+
+.butler-row-icon {
+	display: flex;
+	flex-shrink: 0;
+	align-items: center;
+	height: calc(var(--font-ui-small) * 1.4);
+	color: var(--text-muted);
+	--icon-size: var(--icon-s);
+}
+
+.butler-row-words {
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-2-1);
+	min-width: 0;
+	line-height: 1.4;
+}
+
+.butler-row-text {
+	font-size: var(--font-ui-small);
+	overflow-wrap: anywhere;
+}
+
+.butler-start-row .butler-row-text {
+	display: -webkit-box;
+	overflow: hidden;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+}
+
+.butler-row-note {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.butler-model-group {
+	padding-bottom: var(--size-4-1);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.butler-models .suggestion-item.has-heading:not(:first-child) {
+	margin-top: var(--size-4-3);
+}
+
+.butler-model {
+	display: flex;
+	gap: var(--size-4-2);
+}
+
+.butler-model.is-unusable .butler-row-text {
+	color: var(--text-muted);
 }
 
 .butler-messages > * {
@@ -147,13 +230,13 @@
 
 .butler-user {
 	align-self: flex-end;
-	max-width: 90%;
+	max-width: 88%;
 	padding: var(--size-4-2) var(--size-4-3);
-	border-radius: var(--radius-m);
+	border-radius: var(--radius-l);
+	border-end-end-radius: var(--radius-s);
 	background-color: var(--background-modifier-hover);
 }
 
-.butler-notice,
 .butler-tag-link {
 	color: var(--tag-color);
 	text-decoration: none;
@@ -164,6 +247,7 @@
 	text-decoration: underline;
 }
 
+.butler-notice,
 .butler-activity {
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller);
@@ -175,9 +259,144 @@
 	font-size: var(--font-ui-smaller);
 }
 
+/* What Butler did. Steps in a row share one line that opens to all of them */
+
+.butler-steps {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.butler-steps > summary {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-2);
+	min-height: 24px;
+	border-radius: var(--radius-s);
+	list-style: none;
+}
+
+.butler-steps:not(.is-single) > summary:hover {
+	color: var(--text-normal);
+}
+
+.butler-steps.is-single > summary {
+	pointer-events: none;
+}
+
+.butler-steps.is-single > summary a {
+	pointer-events: auto;
+}
+
+.butler-steps > summary:focus-visible,
+.butler-card-head:focus-visible {
+	outline: 2px solid var(--background-modifier-border-focus);
+	outline-offset: -2px;
+}
+
+.butler-steps-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.butler-steps[open] > .butler-steps-list {
+	margin-top: var(--size-4-1);
+}
+
+.butler-steps-count {
+	flex-shrink: 0;
+	color: var(--text-faint);
+}
+
+.butler-steps-count:empty {
+	display: none;
+}
+
+.butler-steps-count::after {
+	content: "▾";
+	margin-inline-start: var(--size-4-1);
+}
+
+.butler-step-icon {
+	display: flex;
+	flex-shrink: 0;
+	--icon-size: var(--icon-xs);
+}
+
+.butler-steps-list,
+.butler-thinking {
+	margin-inline-start: 7px;
+	padding-inline-start: var(--size-4-3);
+	border-inline-start: 1px solid var(--background-modifier-border);
+}
+
+.butler-steps-list {
+	display: flex;
+	flex-direction: column;
+	gap: var(--size-4-1);
+}
+
+.butler-step {
+	display: flex;
+	gap: var(--size-4-2);
+}
+
+.butler-step > .butler-step-icon {
+	padding-top: 2px;
+}
+
+.butler-step-words {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.butler-step-words pre {
+	max-height: 140px;
+	margin: var(--size-4-1) 0;
+	padding: var(--size-4-1) var(--size-4-2);
+	overflow-y: auto;
+	border-radius: var(--radius-s);
+	background-color: var(--background-modifier-hover);
+	font-size: var(--font-ui-smaller);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
 .butler-thinking {
 	max-height: 200px;
 	overflow-y: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.butler-wait {
+	display: flex;
+	align-items: baseline;
+	gap: var(--size-4-2);
+}
+
+.butler-dots {
+	display: flex;
+	flex-shrink: 0;
+	gap: 3px;
+}
+
+.butler-dots > span {
+	width: 5px;
+	height: 5px;
+	border-radius: 50%;
+	background-color: var(--interactive-accent);
+	animation: butler-wait 1.2s ease-in-out infinite;
+}
+
+.butler-dots > span:nth-child(2) {
+	animation-delay: 0.15s;
+}
+
+.butler-dots > span:nth-child(3) {
+	animation-delay: 0.3s;
 }
 
 .butler-waiting {
@@ -186,12 +405,13 @@
 
 @keyframes butler-wait {
 	50% {
-		opacity: 0.45;
+		opacity: 0.3;
 	}
 }
 
 @media (prefers-reduced-motion: reduce) {
-	.butler-waiting {
+	.butler-waiting,
+	.butler-dots > span {
 		animation: none;
 	}
 }
@@ -217,28 +437,49 @@
 	list-style: none;
 }
 
-.butler-card-head:focus-visible {
-	outline: 2px solid var(--background-modifier-border-focus);
-	outline-offset: -2px;
+.butler-card-icon {
+	display: flex;
+	flex-shrink: 0;
+	color: var(--text-muted);
+	--icon-size: var(--icon-s);
 }
 
 .butler-card-heading {
 	flex: 1;
 	min-width: 0;
+	font-size: var(--font-ui-small);
+	line-height: 1.4;
+	overflow-wrap: anywhere;
 }
 
 .butler-card-label {
+	margin-inline-end: var(--size-4-1);
 	color: var(--text-muted);
-	font-size: var(--font-ui-smaller);
-}
-
-.butler-card-label::first-letter {
-	text-transform: uppercase;
 }
 
 .butler-card-title {
 	font-weight: var(--font-medium);
-	overflow-wrap: anywhere;
+}
+
+.butler-card-counts {
+	display: flex;
+	flex-shrink: 0;
+	gap: var(--size-4-1);
+	font-size: var(--font-ui-smaller);
+	font-variant-numeric: tabular-nums;
+}
+
+.butler-count-added,
+.butler-card-result.is-good {
+	color: var(--color-green);
+}
+
+.butler-count-removed {
+	color: var(--color-red);
+}
+
+.butler-card.is-answered {
+	background: none;
 }
 
 .butler-card-body {
@@ -303,10 +544,18 @@
 }
 
 .butler-card-result {
+	display: flex;
 	flex-shrink: 0;
+	align-items: center;
+	gap: var(--size-2-2);
 	max-width: 45%;
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller);
+	--icon-size: var(--icon-xs);
+}
+
+.butler-card-result > span {
+	display: flex;
 }
 
 /* Message box */
@@ -315,7 +564,7 @@
 	border: var(--input-border-width) solid var(--background-modifier-border);
 	border-radius: var(--radius-l);
 	background-color: var(--background-modifier-form-field);
-	padding: var(--size-4-2);
+	padding: var(--size-4-2) var(--size-4-2) var(--size-4-2) var(--size-4-3);
 }
 
 .butler-box:focus-within {
@@ -353,7 +602,7 @@
 	background-color: var(--background-modifier-hover);
 }
 
-.butler-picker > span:first-child {
+.butler-picker-text {
 	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -368,8 +617,10 @@
 
 .butler button.butler-send {
 	flex-shrink: 0;
-	width: var(--input-height);
+	width: 28px;
+	height: 28px;
 	padding: 0;
+	border-radius: 50%;
 	--icon-size: var(--icon-s);
 }
 
@@ -394,10 +645,19 @@
 }
 
 .butler-privacy {
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-1);
 	min-height: 1.5em;
 	padding: var(--size-4-1) var(--size-4-2) 0;
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller);
+}
+
+.butler-privacy-icon {
+	display: flex;
+	flex-shrink: 0;
+	--icon-size: var(--icon-xs);
 }
 
 /* What goes along with a message */
@@ -443,16 +703,27 @@
 }
 
 .butler-user-context {
-	margin-top: var(--size-2-1);
+	display: flex;
+	align-items: center;
+	gap: var(--size-4-1);
+	margin-top: var(--size-2-2);
 	color: var(--text-muted);
 	font-size: var(--font-ui-smaller);
+	--icon-size: var(--icon-xs);
 }
 
 .butler-reply-actions {
 	display: flex;
+	align-items: center;
 	gap: var(--size-2-1);
 	margin-top: calc(-1 * var(--size-4-2));
 	--icon-size: var(--icon-s);
+}
+
+.butler-usage {
+	margin-inline-start: auto;
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
 }
 
 .butler-instructions {

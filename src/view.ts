@@ -1,5 +1,6 @@
+import * as os from 'os';
 import * as path from 'path';
-import { App, FuzzyMatch, FuzzySuggestModal, FileView, getAllTags, ItemView, Keymap, MarkdownView, Modal, moment, Notice, setIcon, Setting, TFile, TFolder, WorkspaceLeaf } from 'obsidian';
+import { App, FuzzyMatch, FuzzySuggestModal, FileView, getAllTags, ItemView, Keymap, MarkdownView, Menu, Modal, moment, Notice, setIcon, Setting, TFile, TFolder, WorkspaceLeaf } from 'obsidian';
 import { AcpAgent, AgentOption, AgentToolCall, PermissionOption } from './acp';
 import { runAgent, StopReason } from './agent';
 import { Chat, ChatItem, chatTitle } from './chats';
@@ -9,12 +10,15 @@ import { parseReply, Part } from './format';
 import { findLinks, Lookup, Target, wholeTarget } from './links';
 import type ButlerPlugin from './main';
 import { isTextFile } from './paths';
-import { AGENT_PRESETS, contextFor, firstModel, installText, tooLarge } from './providers';
+import { findOllama, installedModels, startOllama } from './local';
+import { OllamaServer } from './ollama';
+import { AGENT_PRESETS, bestLocal, contextFor, firstModel, installText, tooLarge, withLocalModels } from './providers';
 import { isOurNote, listEligibleFiles, rememberNote, scanProject } from './scan';
 import { ConfiguredAgent, enabledAgents, Selection } from './settings';
+import { cardIcon, fileSize, shortCount, toStep } from './steps';
 import { compareSnapshots, Snapshot, takeSnapshot } from './snapshot';
 import { Project, Proposal, Tools } from './tools';
-import { ChatMessage, ChatRequest, errorText, ModelInfo, ModelServer, ServerOfflineError, ToolsUnsupportedError } from './types';
+import { ChatMessage, ChatRequest, errorText, ModelInfo, ModelServer, ServerOfflineError, ToolsUnsupportedError, Usage } from './types';
 import { UndoPreview } from './undo';
 
 export const VIEW_TYPE = 'butler-chat';
@@ -24,6 +28,7 @@ const PATIENCE_MS = 30000;
 const MAX_CARD_LINES = 400;
 const MAX_ADDED_NOTES = 10;
 const TAGS_MS = 5000;
+const MAX_RECENT = 3;
 /** A panel that opens again soon goes on with the last chat. Later it starts a new one. */
 const RESUME_MS = 12 * 60 * 60 * 1000;
 
@@ -32,6 +37,7 @@ const STOP_MESSAGES: Partial<Record<StopReason, string>> = {
 	'too-long': 'The reply hit the length limit and was cut off. Nothing from it was run. Start a new chat or raise the context length in the settings.',
 	'too-many-rounds': 'Stopped after 15 rounds. Send “continue” to go on.',
 	'repeated-failure': 'Stopped because the same step failed twice.',
+	rejected: 'Left as it was. Say what you would like instead.',
 	'only-promised': 'Nothing was changed. The model did not do this, even when asked again. A larger model is more likely to manage it.',
 };
 
@@ -41,6 +47,15 @@ const CARD_LABELS: Record<Proposal['kind'], string> = {
 	edit: 'Edit',
 	move: 'Move',
 	delete: 'Delete',
+};
+
+const PERMISSION_LABELS: Record<string, string> = {
+	read: 'Read',
+	edit: 'Edit',
+	delete: 'Delete',
+	move: 'Move',
+	search: 'Search',
+	fetch: 'Open a web page',
 };
 
 const AGENT_VERBS: Record<string, string> = {
@@ -53,7 +68,11 @@ const AGENT_VERBS: Record<string, string> = {
 
 interface Choice {
 	label: string;
-	/** Where it runs, or why it cannot be used. */
+	group: string;
+	icon: string;
+	current: boolean;
+	rank: number;
+	/** What to know before choosing it. */
 	note: string;
 	selection: Selection;
 	problem?: string;
@@ -72,6 +91,8 @@ export class ButlerView extends ItemView {
 	private messagesEl!: HTMLElement;
 	private pickerEl!: HTMLButtonElement;
 	private pickerTextEl!: HTMLElement;
+	private pickerIconEl!: HTMLElement;
+	private chatTitleEl!: HTMLElement;
 	private agentOptionsEl!: HTMLElement;
 	private privacyEl!: HTMLElement;
 	private startEl: HTMLElement | null = null;
@@ -98,6 +119,8 @@ export class ButlerView extends ItemView {
 	private contextTimer = 0;
 	private tags = new Set<string>();
 	private tagsAt = 0;
+	/** Tokens and time of the last request. */
+	private usage: (Usage & { seconds: number }) | null = null;
 	private lastTitle: { el: HTMLElement; text: string } | null = null;
 	private lastReply: { el: HTMLElement; text: string } | null = null;
 	/** Waits until a stopped request has ended. */
@@ -111,7 +134,9 @@ export class ButlerView extends ItemView {
 	private undone = false;
 	private reply: StreamedText | null = null;
 	private thinking: StreamedText | null = null;
+	private thinkingHead: { el: HTMLElement; started: number } | null = null;
 	private waitTimer = 0;
+	private modelPicker: ModelModal | null = null;
 	private waitEl: HTMLElement | null = null;
 
 	constructor(
@@ -139,18 +164,17 @@ export class ButlerView extends ItemView {
 		contentEl.addClass('butler');
 
 		const header = contentEl.createDiv({ cls: 'butler-header' });
-		this.iconButton(header, 'folder-input', 'Turn a project into notes', () => this.pickProject());
-		this.iconButton(header, 'square-terminal', 'Open terminal in vault folder', () => void this.plugin.openTerminal());
+		this.chatTitleEl = header.createDiv({ cls: 'butler-title', text: 'New chat' });
 		this.undoEl = this.iconButton(header, 'undo-2', 'Undo last changes', () => void this.undo());
-		this.iconButton(header, 'history', 'Earlier chats', () => this.pickChat());
 		this.iconButton(header, 'square-pen', 'New chat', () => this.newChat());
+		const more = this.iconButton(header, 'more-horizontal', 'More', () => this.showMenu(more));
 
-		this.messagesEl = contentEl.createDiv({ cls: 'butler-messages', attr: { role: 'log', 'aria-label': 'Conversation' } });
+		this.messagesEl = contentEl.createDiv({ cls: 'butler-messages', attr: { role: 'log' } });
 
 		const footer = contentEl.createDiv({ cls: 'butler-footer' });
 		const box = footer.createDiv({ cls: 'butler-box' });
 		this.contextEl = box.createDiv({ cls: 'butler-context' });
-		this.inputEl = box.createEl('textarea', { attr: { rows: '1', placeholder: 'Ask about your notes. Type @ to add one', 'aria-label': 'Message' } });
+		this.inputEl = box.createEl('textarea', { attr: { rows: '1', placeholder: 'Ask Butler' } });
 		this.registerDomEvent(this.inputEl, 'input', (event) => {
 			this.fitInput();
 			const before = this.inputEl.value.slice(0, this.inputEl.selectionStart);
@@ -164,11 +188,11 @@ export class ButlerView extends ItemView {
 		});
 		const row = box.createDiv({ cls: 'butler-footer-row' });
 		this.pickerEl = row.createEl('button', { cls: 'butler-picker', attr: { 'aria-label': 'Choose a model or agent' } });
-		this.pickerTextEl = this.pickerEl.createSpan({ text: 'Looking for models…' });
+		this.pickerIconEl = this.pickerEl.createSpan({ cls: 'butler-picker-icon' });
+		this.pickerTextEl = this.pickerEl.createSpan({ cls: 'butler-picker-text', text: 'Looking for models…' });
 		setIcon(this.pickerEl.createSpan({ cls: 'butler-picker-icon' }), 'chevron-down');
 		this.registerDomEvent(this.pickerEl, 'click', () => this.pickModel());
 		this.iconButton(row, 'at-sign', 'Add a note', () => this.pickNote(false));
-		this.iconButton(row, 'refresh-cw', 'Refresh models', () => void this.refresh());
 		this.sendEl = row.createEl('button', { cls: 'butler-send mod-cta' });
 		this.registerDomEvent(this.sendEl, 'click', () => {
 			if (this.stop) this.stop.abort();
@@ -226,36 +250,68 @@ export class ButlerView extends ItemView {
 		const agents = this.agents().map((agent) => agent.name);
 		if (!this.selected() && !this.models.some((model) => model.chat) && !agents.length) {
 			start.createDiv({ cls: 'butler-start-title', text: 'Connect a model to begin' });
-			const list = start.createEl('ul');
-			list.createEl('li', { text: 'On this computer: start Ollama, LM Studio or llama.cpp.' });
-			list.createEl('li', { text: 'Online: add a key for a cloud service in the settings.' });
-			list.createEl('li', { text: 'Coding agent: install one, such as opencode.' });
-			start.createDiv({ cls: 'butler-start-text', text: 'Then press refresh next to the model name.' });
+			const { setting } = this.app as unknown as { setting?: { open(): void; openTabById(id: string): void } };
+			this.startRow(start, 'hard-drive', 'On this computer', 'Install Ollama, LM Studio or llama.cpp and get a model. Butler finds it.', () => void this.refresh());
+			this.startRow(start, 'cloud', 'Online', 'Add a key for a cloud service in the settings.', () => {
+				setting?.open();
+				setting?.openTabById(this.plugin.manifest.id);
+			});
+			this.startRow(start, 'square-terminal', 'Coding agent', 'Install one, such as opencode. Butler finds it too.', () => void this.refresh());
+			start.createEl('button', { cls: 'mod-cta', text: 'Look again' }).addEventListener('click', () => void this.refresh());
 			return;
 		}
 		if (!this.selected()) {
 			start.createDiv({ cls: 'butler-start-title', text: 'Choose who to work with' });
 			const names = agents.length ? `No model is running, but ${agents.join(' and ')} can help.` : 'Pick a model for this chat.';
 			start.createDiv({ cls: 'butler-start-text', text: names });
-			const button = start.createEl('button', { cls: 'mod-cta', text: 'Choose' });
-			button.addEventListener('click', () => this.pickModel());
+			start.createEl('button', { cls: 'mod-cta', text: 'Choose' }).addEventListener('click', () => this.pickModel());
 			return;
 		}
 		start.createDiv({ cls: 'butler-start-title', text: 'What can I do for you?' });
 		const open = this.openNote();
-		const ideas = open?.selection
-			? ['Rewrite the selected text to be clearer', 'Fix the spelling and grammar of the selected text', 'Summarize the selected text']
+		const ideas: [string, string][] = open?.selection
+			? [['wand-2', 'Rewrite the selected text to be clearer'], ['spell-check', 'Fix the spelling and grammar of the selected text'], ['align-left', 'Summarize the selected text']]
 			: open
-				? ['Summarize this note', 'List the open tasks in this note', 'Find my notes about ']
-				: ['Find my notes about ', 'Create a note called '];
-		for (const text of ideas) {
-			const button = start.createEl('button', { cls: 'butler-idea', text: text.endsWith(' ') ? `${text.trim()}…` : text });
-			button.addEventListener('click', () => {
+				? [['align-left', 'Summarize this note'], ['list-checks', 'List the open tasks in this note'], ['tags', 'Group this note by tag']]
+				: [['search', 'Find my notes about '], ['file-plus', 'Create a note called ']];
+		for (const [icon, text] of ideas) {
+			this.startRow(start, icon, text.endsWith(' ') ? `${text.trim()}…` : text, '', () => {
 				this.inputEl.value = text;
 				this.fitInput();
 				this.inputEl.focus();
 			});
 		}
+		const recent = this.plugin.chats.list().filter((chat) => chat.id !== this.chatId).slice(0, MAX_RECENT);
+		if (!recent.length) return;
+		start.createDiv({ cls: 'butler-start-heading', text: 'Earlier chats' });
+		for (const chat of recent) this.startRow(start, 'message-square', chatTitle(chat), moment(chat.updated).fromNow(), () => this.openChat(chat));
+	}
+
+	private startRow(parent: HTMLElement, icon: string, text: string, note: string, action: () => void): void {
+		const row = parent.createEl('button', { cls: 'butler-start-row' });
+		setIcon(row.createSpan({ cls: 'butler-row-icon' }), icon);
+		const words = row.createSpan({ cls: 'butler-row-words' });
+		words.createSpan({ cls: 'butler-row-text', text });
+		if (note) words.createSpan({ cls: 'butler-row-note', text: note });
+		row.addEventListener('click', action);
+	}
+
+	private showMenu(button: HTMLElement): void {
+		const menu = new Menu();
+		const add = (title: string, icon: string, action: () => void) => menu.addItem((item) => item.setTitle(title).setIcon(icon).onClick(action));
+		add('Earlier chats', 'history', () => this.pickChat());
+		menu.addSeparator();
+		add('Turn a project into notes', 'folder-input', () => this.pickProject());
+		add('Open terminal in vault folder', 'square-terminal', () => void this.plugin.openTerminal());
+		menu.addSeparator();
+		add('Look for models again', 'refresh-cw', () => void this.refresh());
+		const { bottom, right } = button.getBoundingClientRect();
+		menu.showAtPosition({ x: right, y: bottom, left: true }, button.doc);
+	}
+
+	private showTitle(): void {
+		const first = this.items.some((item) => item.kind === 'user');
+		this.chatTitleEl.setText(first ? chatTitle({ id: '', updated: 0, items: this.items, history: [] }) : 'New chat');
 	}
 
 	// What goes along with a message
@@ -330,8 +386,9 @@ export class ButlerView extends ItemView {
 
 	// Choosing a model or agent
 
-	async refresh(): Promise<void> {
+	async refresh(quiet = false): Promise<void> {
 		const run = ++this.refreshes;
+		if (!this.models.length) await this.showInstalled(run);
 		const detected = this.plugin.detectAgents();
 		const servers = this.plugin.servers();
 		const problems: string[] = [];
@@ -340,6 +397,7 @@ export class ButlerView extends ItemView {
 				try {
 					return await server.listModels();
 				} catch (error) {
+					if (error instanceof ServerOfflineError && server instanceof OllamaServer) return await installedModels();
 					// A local server that is not running is normal. A refused key is not.
 					if (!(error instanceof ServerOfflineError && server.local) && !['lmstudio', 'llamacpp'].includes(server.id)) {
 						problems.push(`${server.name}: ${errorText(error)}`);
@@ -353,12 +411,23 @@ export class ButlerView extends ItemView {
 		const chatOnly = new Set(this.models.filter((m) => m.chat && !m.tools).map((m) => `${m.serverId} ${m.name}`));
 		this.servers = servers;
 		this.models = lists.flat().map((m) => (chatOnly.has(`${m.serverId} ${m.name}`) ? { ...m, tools: false } : m));
-		for (const problem of problems) this.addNotice(problem, true);
+		if (!quiet) for (const problem of problems) this.addNotice(problem, true);
 
 		if (!this.selected()) {
 			const first = firstModel(this.models, (m) => this.server(m)?.local === true);
 			if (first) this.plugin.settings.selection = { type: 'model', serverId: first.serverId, name: first.name };
 		}
+		this.showSelection();
+		this.modelPicker?.setChoices(this.choices());
+	}
+
+	/** Reads Ollama's models from the disk first, because asking servers that are off takes seconds. */
+	private async showInstalled(run: number): Promise<void> {
+		const ollama = this.plugin.servers().find((server) => server instanceof OllamaServer);
+		const models = ollama ? await installedModels() : [];
+		if (run !== this.refreshes || !ollama || !models.length) return;
+		this.servers = [ollama];
+		this.models = models;
 		this.showSelection();
 	}
 
@@ -384,60 +453,93 @@ export class ButlerView extends ItemView {
 
 	private showSelection(): void {
 		const selected = this.selected();
+		const privacy = (icon: string, text: string) => {
+			this.privacyEl.empty();
+			if (!text) return;
+			setIcon(this.privacyEl.createSpan({ cls: 'butler-privacy-icon' }), icon);
+			this.privacyEl.createSpan({ text });
+		};
 		if (!selected) {
+			setIcon(this.pickerIconEl, 'cpu');
 			this.pickerTextEl.setText('Choose a model');
-			this.privacyEl.setText('');
+			privacy('', '');
 		} else if ('agent' in selected) {
+			setIcon(this.pickerIconEl, 'square-terminal');
 			this.pickerTextEl.setText(selected.agent.name);
-			this.privacyEl.setText(`${selected.agent.name} decides what it sends online.`);
+			privacy('globe', `${selected.agent.name} decides what it sends online.`);
 		} else {
 			const { model, server } = selected;
 			const cloud = !server.local || /[-:]cloud$/i.test(model.name);
+			setIcon(this.pickerIconEl, cloud ? 'cloud' : 'cpu');
 			this.pickerTextEl.setText(`${model.name}${model.tools ? '' : ' (chat only)'}`);
-			this.privacyEl.setText(cloud ? `Sent to ${server.name}, including notes it reads.` : 'Stays on this computer.');
+			if (cloud) privacy('cloud', `Sent to ${server.name}, including notes it reads.`);
+			else privacy('lock', model.asleep ? 'Stays on this computer. Starts on demand.' : 'Stays on this computer.');
 		}
 		const agentId = selected && 'agent' in selected ? selected.agent.id : null;
 		if (this.startEl || !this.messagesEl.childElementCount) this.showStart();
 		this.showAgentOptions(this.agent && this.agent.id === agentId ? this.agent.client.options : []);
 	}
 
-	private pickModel(): void {
-		if (this.stop) return;
+	private choices(): Choice[] {
+		const { selection } = this.plugin.settings;
 		const choices: Choice[] = [];
+		const best = bestLocal(this.models.filter((m) => this.server(m)?.local));
 		for (const server of this.servers) {
 			for (const model of this.models.filter((m) => m.serverId === server.id)) {
-				const notes = [server.name];
-				if (!model.chat) notes.push('cannot chat');
-				else if (!model.tools) notes.push('chat only, cannot use notes');
-				if (tooLarge(model)) notes.push('may be too large for this computer');
+				const cloud = !server.local || /[-:]cloud$/i.test(model.name);
+				const notes = [];
+				if (model.size !== undefined && !cloud) notes.push(fileSize(model.size));
+				if (!model.chat) notes.push('Cannot chat');
+				else if (tooLarge(model)) notes.push('Too large for the memory of this computer');
+				else if (!model.tools) notes.push('Chat only, cannot use notes');
+				else if (model === best) notes.push('Best fit for this computer');
 				choices.push({
 					label: model.name,
-					note: notes.join(', '),
+					group: cloud ? server.name : `${server.name}, on this computer${model.asleep ? '. Starts when you send a message' : ''}`,
+					rank: !model.chat ? 3 : tooLarge(model) ? 2 : model === best ? 0 : 1,
+					icon: cloud ? 'cloud' : 'cpu',
+					current: selection?.type === 'model' && selection.serverId === server.id && selection.name === model.name,
+					note: notes.join('. '),
 					selection: { type: 'model', serverId: server.id, name: model.name },
-					...(model.chat ? {} : { problem: `${model.name} cannot chat.` }),
+					...(model.chat ? {} : { problem: `${model.name} cannot chat. It is made for search.` }),
 				});
 			}
 		}
+		// The best fit comes first in its group, and what cannot be used comes last.
+		choices.sort((a, b) => (a.group === b.group ? a.rank - b.rank : 0));
+		const group = 'Coding agents';
+		const icon = 'square-terminal';
 		for (const agent of this.agents()) {
-			choices.push({ label: agent.name, note: 'Coding agent', selection: { type: 'agent', id: agent.id } });
+			const current = selection?.type === 'agent' && selection.id === agent.id;
+			choices.push({ label: agent.name, group, icon, current, rank: 0, note: '', selection: { type: 'agent', id: agent.id } });
 		}
 		for (const preset of AGENT_PRESETS) {
 			const { id, name } = preset;
 			if (this.plugin.agentStates[id] !== 'needs-connector' || this.plugin.settings.agents[id]?.enabled !== undefined) continue;
 			choices.push({
 				label: name,
-				note: 'Coding agent, needs a connector',
+				group,
+				icon,
+				current: false,
+				rank: 1,
+				note: 'Needs a connector. Choose it to see how.',
 				selection: { type: 'agent', id },
-				problem: `${name} is installed, but Butler needs a connector to talk to it. Press refresh after installing it. ${installText(preset)}`,
+				problem: `${name} is installed, but Butler needs a connector to talk to it. ${installText(preset)}`,
 			});
 		}
-		new PickModal(this.app, 'Choose a model or agent', choices, (c) => c.label, (choice) => {
-			if (choice.problem) {
-				this.addNotice(choice.problem);
-				return;
-			}
-			void this.choose(choice.selection);
-		}, (c) => c.note).open();
+		return choices;
+	}
+
+	private pickModel(): void {
+		if (this.stop) return;
+		const modal = new ModelModal(this.app, this.choices(), (choice) => {
+			if (choice.problem) this.addNotice(choice.problem);
+			else void this.choose(choice.selection);
+		}, () => (this.modelPicker = null));
+		this.modelPicker = modal;
+		modal.open();
+		// Something may have been installed or started since the last look.
+		void this.refresh(true);
 	}
 
 	private async choose(selection: Selection): Promise<void> {
@@ -447,6 +549,10 @@ export class ButlerView extends ItemView {
 		if (this.agent && !(selection.type === 'agent' && selection.id === this.agent.id)) this.closeAgent();
 		this.showSelection();
 		const selected = this.selected();
+		if (selected && 'model' in selected && tooLarge(selected.model)) {
+			const memory = fileSize(os.totalmem());
+			this.addNotice(`${selected.model.name} needs about ${fileSize(selected.model.size ?? 0)} of memory, and this computer has ${memory}. It will be very slow or fail to start. A model of up to ${fileSize(os.totalmem() * 0.3)} works better here.`);
+		}
 		if (selected && 'agent' in selected && !this.agent) {
 			this.addNotice(`${selected.agent.name}: ${selected.agent.approval} Undo covers text files it changes in this vault.`);
 			await this.task(async () => {
@@ -469,6 +575,9 @@ export class ButlerView extends ItemView {
 						await agent.client.setOption(option.id, choice.value);
 						(this.plugin.settings.agentOptions[agent.id] ??= {})[option.id] = choice.value;
 						await this.plugin.saveSettings();
+						if (choice.value.startsWith('ollama/')) {
+							this.addNotice(`${agent.client.name} sends long instructions with every message, which is slow on a local model. For everyday questions, choose the model itself in the model list.`);
+						}
 					});
 				}).open();
 			});
@@ -484,6 +593,7 @@ export class ButlerView extends ItemView {
 		this.sendEl.setAttr('aria-label', stop ? 'Stop' : 'Send');
 		this.sendEl.toggleClass('mod-warning', stop !== null);
 		this.undoEl.disabled = stop !== null || !this.plugin.log.canUndo;
+		this.showTitle();
 	}
 
 	/** Runs one thing at a time and shows errors in the chat. */
@@ -527,8 +637,10 @@ export class ButlerView extends ItemView {
 		this.added = [];
 		this.showContext();
 		this.lastReply = null;
+		this.usage = null;
 		this.addUserMessage(text, label);
 		this.items.push({ kind: 'user', text, ...(label ? { label } : {}) });
+		this.showTitle();
 		this.scrollDown(true);
 		this.saveChat();
 		const { undone } = this;
@@ -559,9 +671,26 @@ export class ButlerView extends ItemView {
 		};
 		await this.task(async (signal) => {
 			if ('agent' in selected) await this.runCodingAgent(selected.agent, request, text, signal);
-			else await this.runModel(selected, request, text, signal);
+			else {
+				const ready = await this.wake(selected, signal);
+				if (ready) await this.runModel(ready, request, text, signal);
+			}
 		});
-		this.addReplyActions(this.lastReply);
+		this.addReplyActions(this.lastReply, this.usage);
+	}
+
+	/** Starts Ollama if it is off. Returns the model with what the server says about it. */
+	private async wake(selected: { model: ModelInfo; server: ModelServer }, signal: AbortSignal): Promise<{ model: ModelInfo; server: ModelServer } | null> {
+		const { model, server } = selected;
+		if (!(server instanceof OllamaServer)) return selected;
+		if (!model.asleep && (await server.isUp())) return selected;
+		this.beginWait('Starting Ollama');
+		await startOllama(server.url, () => server.isUp(), signal, findOllama());
+		if (signal.aborted) return null;
+		await this.refresh(true);
+		const now = this.selected();
+		if (now && 'model' in now && !now.model.asleep) return now;
+		throw new Error(`Ollama is running, but it does not list ${model.name}.`);
 	}
 
 	private async runModel(
@@ -591,7 +720,8 @@ export class ButlerView extends ItemView {
 				context,
 				signal,
 				chat: async (messages, maxTokens, onText) => {
-					this.beginWait(model.name);
+					this.beginWait(`${model.name} is working`);
+					const started = Date.now();
 					const options: ChatRequest = {
 						model,
 						messages: model.tools ? messages : withoutTools(messages),
@@ -604,7 +734,11 @@ export class ButlerView extends ItemView {
 						onThinking: (chunk) => this.showThinking(chunk),
 					};
 					try {
-						return await server.chat(options);
+						const result = await server.chat(options);
+						const { read = 0, reused = 0, written = 0, seconds = 0 } = this.usage ?? {};
+						const more = result.usage ?? { read: 0, reused: 0, written: 0 };
+						this.usage = { read: read + more.read, reused: reused + more.reused, written: written + more.written, seconds: seconds + (Date.now() - started) / 1000 };
+						return result;
 					} finally {
 						this.endWait();
 					}
@@ -647,8 +781,9 @@ export class ButlerView extends ItemView {
 	private async connect(config: ConfiguredAgent): Promise<AcpAgent> {
 		if (this.agent?.id === config.id && this.agent.client.running) return this.agent.client;
 		this.closeAgent();
-		this.beginWait(config.name);
-		const client = new AcpAgent(config.name, config.command, this.plugin.vault.root, config.env, {
+		this.beginWait(`Starting ${config.name}`);
+		const env = config.id === 'opencode' ? withLocalModels(config.env, this.plugin.settings.ollamaUrl, this.models) : config.env;
+		const client = new AcpAgent(config.name, config.command, this.plugin.vault.root, env, {
 			onText: (chunk) => this.showReply(chunk),
 			onThinking: (chunk) => this.showThinking(chunk),
 			onToolCall: (call) => {
@@ -656,7 +791,10 @@ export class ButlerView extends ItemView {
 				this.finishReply();
 				const files = this.describeFiles(call);
 				const what = files && AGENT_VERBS[call.kind] ? `${AGENT_VERBS[call.kind]} ${files}` : call.title || call.kind;
-				this.addActivity(`${what}${call.status === 'failed' ? ' (failed)' : ''}`);
+				const failed = call.status === 'failed' ? ' (failed)' : '';
+				if (call.command) this.addActivity(`Ran a command${failed}`, call.command);
+				else this.addActivity(`${what}${failed}`);
+				this.beginWait(`${config.name} is working`);
 			},
 			onOptions: (options) => this.showAgentOptions(options),
 			onPermission: (call, options) => this.askPermission(call, options),
@@ -676,6 +814,13 @@ export class ButlerView extends ItemView {
 		} finally {
 			this.endWait();
 		}
+	}
+
+	/** opencode can use models of Ollama, which must be running for that. */
+	private async wakeForAgent(client: AcpAgent, signal: AbortSignal): Promise<void> {
+		const server = this.servers.find((s) => s instanceof OllamaServer);
+		if (!(server instanceof OllamaServer) || !client.options.some((option) => option.value.startsWith('ollama/'))) return;
+		await startOllama(server.url, () => server.isUp(), signal, findOllama());
 	}
 
 	private closeAgent(): void {
@@ -702,7 +847,8 @@ export class ButlerView extends ItemView {
 			this.agentKnowsChat = true;
 			// Kept so that a model or another agent can go on with this chat.
 			this.history.push({ role: 'user', content: message });
-			this.beginWait(config.name);
+			this.beginWait(`${config.name} is working`);
+			await this.wakeForAgent(client, signal);
 			const reason = await client.prompt(preamble + message, signal);
 			if (reason === 'cancelled') this.addNotice('Stopped.');
 			else if (reason === 'max_tokens') this.addNotice('The reply hit the length limit and was cut off.');
@@ -736,11 +882,18 @@ export class ButlerView extends ItemView {
 		this.finishReply();
 		this.endWait();
 		const files = this.describeFiles(call);
-		const { body, actions, finish } = this.addCard(call.kind === 'other' ? 'Permission' : call.kind, files || call.title);
+		const isCommand = call.kind === 'execute' || Boolean(call.command);
+		const label = isCommand ? 'Run a command' : (PERMISSION_LABELS[call.kind] ?? 'Permission');
+		const { body, actions, finish, count } = this.addCard(label, isCommand ? '' : files || call.title);
+		if (isCommand) body.createEl('pre', { text: call.command ?? call.title });
+		if (isCommand && files) body.createDiv({ cls: 'butler-card-note', text: `Works in ${files}` });
 		// The agent wrote the title itself, so it is shown next to the facts, not instead of them.
-		if (files && !/[\\/]/.test(call.title)) body.createDiv({ cls: 'butler-card-note', text: call.title });
-		if (call.command) body.createEl('pre', { text: call.command });
-		for (const diff of call.diffs) addDiff(body, diffLines(diff.before, diff.after));
+		else if (files && !/[\\/]/.test(call.title)) body.createDiv({ cls: 'butler-card-note', text: call.title });
+		for (const diff of call.diffs) {
+			const lines = diffLines(diff.before, diff.after);
+			addDiff(body, lines);
+			count(lines);
+		}
 		return this.answer(
 			actions,
 			options.map((option) => ({
@@ -748,6 +901,7 @@ export class ButlerView extends ItemView {
 				value: option.optionId,
 				cls: option.kind === 'allow_once' ? 'mod-cta' : '',
 				result: option.name,
+				good: !option.kind.startsWith('reject'),
 			})),
 			this.stop?.signal,
 			finish,
@@ -756,52 +910,73 @@ export class ButlerView extends ItemView {
 
 	// Cards
 
-	private addCard(label: string, title: string): { body: HTMLElement; actions: HTMLElement; finish: (result: string) => void } {
+	private addCard(label: string, title: string): { body: HTMLElement; actions: HTMLElement; finish: (result: string, good: boolean) => void; count: (lines: DiffLine[]) => void } {
 		this.clearStart();
 		const card = this.messagesEl.createEl('details', { cls: 'butler-card', attr: { open: '' } });
 		const head = card.createEl('summary', { cls: 'butler-card-head' });
-		const heading = head.createDiv({ cls: 'butler-card-heading' });
-		heading.createDiv({ cls: 'butler-card-label', text: label });
-		const titleEl = heading.createDiv({ cls: 'butler-card-title' });
-		this.drawText(titleEl, title);
-		this.lastTitle = { el: titleEl, text: title };
+		const { heading, counts } = this.drawCardHead(head, label, title);
 		const body = card.createDiv({ cls: 'butler-card-body' });
 		const actions = card.createDiv({ cls: 'butler-card-actions' });
+		const total = { added: 0, removed: 0 };
 		return {
 			body,
 			actions,
 			// An answered card folds to one line. A click opens it again.
-			finish: (result) => {
+			finish: (result, good) => {
 				actions.remove();
-				this.items.push({ kind: 'card', text: title, label, result });
-				head.createSpan({ cls: 'butler-card-result', text: result });
+				this.items.push({ kind: 'card', text: title, label, result, good });
+				this.drawResult(heading, result, good);
 				card.open = false;
+				card.addClass('is-answered');
+			},
+			count: (lines) => {
+				for (const { kind } of lines) if (kind === 'added' || kind === 'removed') total[kind]++;
+				counts.empty();
+				if (total.added) counts.createSpan({ cls: 'butler-count-added', text: `+${total.added}` });
+				if (total.removed) counts.createSpan({ cls: 'butler-count-removed', text: `−${total.removed}` });
 			},
 		};
+	}
+
+	private drawCardHead(head: HTMLElement, label: string, title: string): { heading: HTMLElement; counts: HTMLElement } {
+		setIcon(head.createSpan({ cls: 'butler-card-icon' }), cardIcon(label));
+		const heading = head.createDiv({ cls: 'butler-card-heading' });
+		heading.createSpan({ cls: 'butler-card-label', text: label });
+		const titleEl = heading.createSpan({ cls: 'butler-card-title' });
+		this.drawText(titleEl, title);
+		this.lastTitle = { el: titleEl, text: title };
+		const counts = head.createSpan({ cls: 'butler-card-counts' });
+		return { heading: head, counts };
+	}
+
+	private drawResult(head: HTMLElement, result: string, good: boolean): void {
+		const el = head.createSpan({ cls: `butler-card-result ${good ? 'is-good' : 'is-bad'}` });
+		setIcon(el.createSpan(), good ? 'check' : 'x');
+		el.createSpan({ text: result });
 	}
 
 	/** Waits for a click. Resolves with null when the request is stopped. */
 	private answer<T>(
 		actions: HTMLElement,
-		buttons: { text: string; value: T; cls: string; result: string }[],
+		buttons: { text: string; value: T; cls: string; result: string; good: boolean }[],
 		signal: AbortSignal | undefined,
-		finish: (result: string) => void,
+		finish: (result: string, good: boolean) => void,
 	): Promise<T | null> {
 		return new Promise((resolve) => {
-			const done = (value: T | null, result: string) => {
+			const done = (value: T | null, result: string, good: boolean) => {
 				signal?.removeEventListener('abort', onAbort);
-				finish(result);
+				finish(result, good);
 				resolve(value);
 			};
-			const onAbort = () => done(null, 'Stopped');
+			const onAbort = () => done(null, 'Stopped', false);
 			if (signal?.aborted) {
 				onAbort();
 				return;
 			}
 			signal?.addEventListener('abort', onAbort, { once: true });
-			for (const { text, value, cls, result } of buttons) {
+			for (const { text, value, cls, result, good } of buttons) {
 				const button = actions.createEl('button', { text, cls });
-				button.addEventListener('click', () => done(value, result), { once: true });
+				button.addEventListener('click', () => done(value, result, good), { once: true });
 			}
 			this.scrollDown(true);
 		});
@@ -809,15 +984,17 @@ export class ButlerView extends ItemView {
 
 	private async askProposal(proposal: Proposal, signal: AbortSignal): Promise<boolean> {
 		this.finishReply();
-		const { body, actions, finish } = this.addCard(CARD_LABELS[proposal.kind], proposal.title);
+		const { body, actions, finish, count } = this.addCard(CARD_LABELS[proposal.kind], proposal.title);
 		if (proposal.note) body.createDiv({ cls: 'butler-card-note', text: proposal.note });
 		addDiff(body, proposal.lines);
+		count(proposal.lines);
+		if (!body.childElementCount) body.remove();
 		const isDelete = proposal.kind === 'delete';
 		const approved = await this.answer(
 			actions,
 			[
-				{ text: 'Reject', value: false, cls: '', result: 'Rejected' },
-				{ text: isDelete ? 'Move to trash' : 'Apply', value: true, cls: isDelete ? 'mod-warning' : 'mod-cta', result: 'Approved' },
+				{ text: 'Reject', value: false, cls: '', result: 'Rejected', good: false },
+				{ text: isDelete ? 'Move to trash' : 'Apply', value: true, cls: isDelete ? 'mod-warning' : 'mod-cta', result: isDelete ? 'In the trash' : 'Applied', good: true },
 			],
 			signal,
 			finish,
@@ -891,16 +1068,18 @@ export class ButlerView extends ItemView {
 			new Notice('There are no earlier chats.');
 			return;
 		}
-		new PickModal(this.app, 'Open an earlier chat', chats, chatTitle, (chat) => {
-			this.whenIdle(() => {
-				if (this.plugin.isChatOpen(chat.id, this)) {
-					new Notice('This chat is open in another panel.');
-					return;
-				}
-				this.showChat(chat.id);
-				this.showSelection();
-			});
-		}, (chat) => moment(chat.updated).calendar()).open();
+		new PickModal(this.app, 'Open an earlier chat', chats, chatTitle, (chat) => this.openChat(chat), (chat) => moment(chat.updated).calendar()).open();
+	}
+
+	private openChat(chat: Chat): void {
+		this.whenIdle(() => {
+			if (this.plugin.isChatOpen(chat.id, this)) {
+				new Notice('This chat is open in another panel.');
+				return;
+			}
+			this.showChat(chat.id);
+			this.showSelection();
+		});
 	}
 
 	private showChat(id: string): void {
@@ -918,18 +1097,20 @@ export class ButlerView extends ItemView {
 				this.drawReply(el, item.text);
 				const next = chat.items.slice(i + 1).find((later) => later.kind === 'user' || later.kind === 'assistant');
 				if (next?.kind !== 'assistant') this.addReplyActions({ el, text: item.text });
-			} else this.drawText(this.addMessage(item.kind), item.text);
+			} else if (item.kind === 'activity') this.drawStep(item);
+			else this.drawText(this.addMessage(item.kind), item.text);
 		});
+		this.showTitle();
 		this.scrollDown(true);
 	}
 
-	private addOldCard({ text, label, result }: ChatItem): void {
-		const card = this.messagesEl.createDiv({ cls: 'butler-card' });
+	private addOldCard({ text, label = '', result = '', good = !/reject|deny|stop/i.test(result) }: ChatItem): void {
+		const card = this.messagesEl.createDiv({ cls: 'butler-card is-answered' });
 		const head = card.createDiv({ cls: 'butler-card-head' });
-		const heading = head.createDiv({ cls: 'butler-card-heading' });
-		heading.createDiv({ cls: 'butler-card-label', text: label });
-		heading.createDiv({ cls: 'butler-card-title', text });
-		head.createSpan({ cls: 'butler-card-result', text: result });
+		// Commands were saved with the folder they ran in, under the agent's own word for them.
+		if (label === 'execute') this.drawCardHead(head, 'Run a command', '');
+		else this.drawCardHead(head, label, text);
+		this.drawResult(head, result, good);
 	}
 
 	// Project to notes
@@ -951,7 +1132,9 @@ export class ButlerView extends ItemView {
 			this.addNotice('Choose a model, not a coding agent, to turn a project into notes.', true);
 			return;
 		}
-		const { model, server } = selected;
+		const ready = await this.wake(selected, signal);
+		if (!ready) return;
+		const { model, server } = ready;
 		const { vault, log } = this.plugin;
 		const files = await listEligibleFiles(project.folder);
 		if (!files.length) {
@@ -967,8 +1150,8 @@ export class ButlerView extends ItemView {
 		const go = await this.answer(
 			actions,
 			[
-				{ text: 'Cancel', value: false, cls: '', result: 'Cancelled' },
-				{ text: 'Start', value: true, cls: 'mod-cta', result: 'Started' },
+				{ text: 'Cancel', value: false, cls: '', result: 'Cancelled', good: false },
+				{ text: 'Start', value: true, cls: 'mod-cta', result: 'Started', good: true },
 			],
 			signal,
 			finish,
@@ -1054,11 +1237,14 @@ export class ButlerView extends ItemView {
 	private addUserMessage(text: string, label: string): void {
 		const el = this.addMessage('user');
 		this.drawText(el.createDiv(), text);
-		if (label) el.createDiv({ cls: 'butler-user-context', text: `With ${label}` });
+		if (!label) return;
+		const context = el.createDiv({ cls: 'butler-user-context' });
+		setIcon(context.createSpan({ cls: 'butler-chip-icon' }), 'file-text');
+		context.createSpan({ text: label });
 	}
 
 	/** Copy and insert, below the last reply to a message. */
-	private addReplyActions(reply: { el: HTMLElement; text: string } | null): void {
+	private addReplyActions(reply: { el: HTMLElement; text: string } | null, usage: (Usage & { seconds: number }) | null = null): void {
 		if (!reply) return;
 		const row = createDiv({ cls: 'butler-reply-actions' });
 		reply.el.after(row);
@@ -1069,6 +1255,14 @@ export class ButlerView extends ItemView {
 			);
 		});
 		this.iconButton(row, 'text-cursor-input', 'Insert into the open note', () => this.insert(reply.text));
+		if (usage?.read) {
+			const reused = usage.reused ? `, ${shortCount(usage.reused)} of them reused` : '';
+			row.createSpan({
+				cls: 'butler-usage',
+				text: `${shortCount(usage.read + usage.written)} tokens in ${Math.max(1, Math.round(usage.seconds))} s`,
+				attr: { 'aria-label': `Read ${shortCount(usage.read)} tokens${reused}. Wrote ${shortCount(usage.written)}.` },
+			});
+		}
 		this.scrollDown();
 	}
 
@@ -1093,11 +1287,10 @@ export class ButlerView extends ItemView {
 	}
 
 	/** Returns a function that changes the text. */
-	private addActivity(text: string): (text: string) => void {
-		const item: ChatItem = { kind: 'activity', text };
+	private addActivity(text: string, detail?: string): (text: string) => void {
+		const item: ChatItem = { kind: 'activity', text, ...(detail ? { detail } : {}) };
 		this.items.push(item);
-		const el = this.addMessage('activity');
-		this.drawText(el, text);
+		const el = this.drawStep(item);
 		this.scrollDown();
 		return (next) => {
 			item.text = next;
@@ -1105,10 +1298,41 @@ export class ButlerView extends ItemView {
 		};
 	}
 
+	/** Steps that follow each other share one block, which shows the latest and opens to all of them. */
+	private drawStep({ text, detail }: ChatItem): HTMLElement {
+		this.clearStart();
+		const step = detail ? { ...toStep(text, detail), text } : toStep(text);
+		const { waitEl } = this;
+		let last = this.messagesEl.lastElementChild;
+		if (last && last === waitEl) last = waitEl.previousElementSibling;
+		let block = last instanceof HTMLElement && last.hasClass('butler-steps') ? last : null;
+		if (!block) {
+			block = this.messagesEl.createEl('details', { cls: 'butler-steps is-single' });
+			if (waitEl) waitEl.before(block);
+			const head = block.createEl('summary');
+			head.createSpan({ cls: 'butler-step-icon' });
+			head.createSpan({ cls: 'butler-steps-text' });
+			head.createSpan({ cls: 'butler-steps-count' });
+			block.createDiv({ cls: 'butler-steps-list' });
+		}
+		const [head, list] = [block.children[0] as HTMLElement, block.children[1] as HTMLElement];
+		const row = list.createDiv({ cls: 'butler-step' });
+		setIcon(row.createSpan({ cls: 'butler-step-icon' }), step.icon);
+		const words = row.createDiv({ cls: 'butler-step-words' });
+		const textEl = words.createDiv();
+		this.drawText(textEl, step.text);
+		if (step.detail) words.createEl('pre', { text: step.detail });
+		const count = list.childElementCount;
+		setIcon(head.children[0] as HTMLElement, step.icon);
+		this.drawText(head.children[1] as HTMLElement, step.text);
+		head.children[2]!.setText(count > 1 ? `${count} steps` : '');
+		block.toggleClass('is-single', count === 1 && !step.detail);
+		return count === 1 ? (head.children[1] as HTMLElement) : textEl;
+	}
+
 	private showReply(chunk: string): void {
 		this.endWait();
-		this.thinking?.finish();
-		this.thinking = null;
+		this.endThinking();
 		// Some models start with empty lines.
 		if (!this.reply && !chunk.trim()) return;
 		this.reply ??= new StreamedText(this.addMessage('assistant'), () => this.scrollDown(), (el, text) => this.drawReply(el, text));
@@ -1232,8 +1456,11 @@ export class ButlerView extends ItemView {
 	private showThinking(chunk: string): void {
 		this.endWait();
 		if (!this.thinking) {
-			const details = this.addMessage('activity').createEl('details');
-			details.createEl('summary', { text: 'Thinking' });
+			this.clearStart();
+			const details = this.messagesEl.createEl('details', { cls: 'butler-steps' });
+			const head = details.createEl('summary');
+			setIcon(head.createSpan({ cls: 'butler-step-icon' }), 'brain');
+			this.thinkingHead = { el: head.createSpan({ cls: 'butler-steps-text butler-waiting', text: 'Thinking' }), started: Date.now() };
 			this.thinking = new StreamedText(details.createDiv({ cls: 'butler-thinking' }), () => this.scrollDown());
 		}
 		this.thinking.add(chunk);
@@ -1251,25 +1478,40 @@ export class ButlerView extends ItemView {
 				this.lastReply = { el, text };
 			} else el.remove();
 		}
-		this.thinking?.finish();
+		this.endThinking();
 		this.reply = null;
+	}
+
+	private endThinking(): void {
+		this.thinking?.finish();
 		this.thinking = null;
+		if (!this.thinkingHead) return;
+		const { el, started } = this.thinkingHead;
+		el.removeClass('butler-waiting');
+		el.setText(`Thought for ${Math.max(1, Math.round((Date.now() - started) / 1000))} s`);
+		this.thinkingHead = null;
 	}
 
 	/** Shows a sign of life, and says so when an answer takes unusually long. */
-	private beginWait(name: string): void {
+	private beginWait(what: string): void {
 		this.endWait();
 		this.waitEl = this.addMessage('activity');
-		this.waitEl.addClass('butler-waiting');
-		this.waitEl.setText(`Waiting for ${name}…`);
+		this.waitEl.addClass('butler-wait');
+		const dots = this.waitEl.createSpan({ cls: 'butler-dots' });
+		for (let i = 0; i < 3; i++) dots.createSpan();
+		const text = this.waitEl.createSpan({ text: what });
 		this.scrollDown();
-		this.waitTimer = window.setTimeout(() => {
-			this.waitEl?.setText(`Still waiting for ${name}. It may be loading, writing a long change, or out of quota. You can press stop.`);
-		}, PATIENCE_MS);
+		const started = Date.now();
+		this.waitTimer = window.setInterval(() => {
+			const waited = Date.now() - started;
+			if (waited < 3000) return;
+			const long = waited > PATIENCE_MS ? '. It may be loading, writing a long change, or out of quota' : '';
+			text.setText(`${what}, ${Math.round(waited / 1000)} s${long}`);
+		}, 1000);
 	}
 
 	private endWait(): void {
-		window.clearTimeout(this.waitTimer);
+		window.clearInterval(this.waitTimer);
 		this.waitEl?.remove();
 		this.waitEl = null;
 	}
@@ -1379,6 +1621,69 @@ class PickModal<T> extends FuzzySuggestModal<T> {
 
 	onChooseItem(item: T): void {
 		this.onPick(item);
+	}
+}
+
+/** Models and agents, under a heading for where they run. */
+class ModelModal extends FuzzySuggestModal<Choice> {
+	private lastGroup = '';
+
+	constructor(
+		app: App,
+		private choices: Choice[],
+		private readonly onPick: (choice: Choice) => void,
+		private readonly onEnd: () => void,
+	) {
+		super(app);
+		this.setPlaceholder('Choose a model or agent');
+		this.modalEl.addClass('butler-models');
+		this.emptyStateText = 'Nothing found. Install Ollama or add a key in the Butler settings.';
+	}
+
+	/** Shows what a new look found, without losing what the user typed. */
+	setChoices(choices: Choice[]): void {
+		if (JSON.stringify(choices) === JSON.stringify(this.choices)) return;
+		this.choices = choices;
+		this.inputEl.dispatchEvent(new Event('input'));
+	}
+
+	getSuggestions(query: string): FuzzyMatch<Choice>[] {
+		this.lastGroup = '';
+		return super.getSuggestions(query);
+	}
+
+	getItems(): Choice[] {
+		return this.choices;
+	}
+
+	/** The rest is part of the text, so that typing “ollama” or “agent” finds its entries. */
+	getItemText({ label, group, note }: Choice): string {
+		return `${label} ${group} ${note}`;
+	}
+
+	renderSuggestion({ item }: FuzzyMatch<Choice>, el: HTMLElement): void {
+		// Matches are sorted by how well they fit, so headings only make sense without a search.
+		if (!this.inputEl.value && item.group !== this.lastGroup) {
+			el.addClass('has-heading');
+			el.createDiv({ cls: 'butler-model-group', text: item.group });
+			this.lastGroup = item.group;
+		}
+		const row = el.createDiv({ cls: 'butler-model' });
+		row.toggleClass('is-unusable', Boolean(item.problem));
+		setIcon(row.createSpan({ cls: 'butler-row-icon' }), item.icon);
+		const words = row.createDiv({ cls: 'butler-row-words' });
+		words.createDiv({ cls: 'butler-row-text', text: item.label });
+		if (item.note) words.createDiv({ cls: 'butler-row-note', text: item.note });
+		if (item.current) setIcon(row.createSpan({ cls: 'butler-row-icon' }), 'check');
+	}
+
+	onChooseItem(item: Choice): void {
+		this.onPick(item);
+	}
+
+	onClose(): void {
+		super.onClose();
+		this.onEnd();
 	}
 }
 

@@ -67,7 +67,7 @@ export class AcpAgent {
 	options: AgentOption[] = [];
 
 	constructor(
-		private readonly name: string,
+		readonly name: string,
 		private readonly command: string,
 		private readonly cwd: string,
 		private readonly env: Record<string, string>,

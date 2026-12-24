@@ -14,6 +14,10 @@ export interface ChatItem {
 	label?: string;
 	/** For cards: what the user answered. */
 	result?: string;
+	/** For cards: whether that let the change happen. */
+	good?: boolean;
+	/** For activities: the whole command. */
+	detail?: string;
 }
 
 export interface Chat {

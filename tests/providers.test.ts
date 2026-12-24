@@ -13,6 +13,8 @@ it('starts with a local model that fits in memory', () => {
 	const embed = model('embed', GB, { chat: false });
 	const cloud = model('cloud', undefined, { serverId: 'openai' });
 	expect(pick([embed, huge, cloud, model('small', 3 * GB)])).toBe('small');
+	const fits = [model('a-tiny', 0.4 * GB), model('b-good', 1.4 * GB), model('c-slow', 2.5 * GB), model('d-thinks', 1.5 * GB, { alwaysThinks: true }), model('e-chat', 1.6 * GB, { tools: false })];
+	expect(pick([huge, ...fits])).toBe('b-good');
 	expect(pick([huge, cloud])).toBe('cloud');
 	expect(pick([embed, huge])).toBe('huge');
 	expect(pick([embed])).toBeUndefined();

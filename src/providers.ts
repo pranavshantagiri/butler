@@ -77,6 +77,20 @@ export const AGENT_PRESETS: AgentPreset[] = [
 	{ id: 'goose', name: 'Goose', command: 'goose acp', install: 'See block.github.io/goose', approval: OWN_RULES },
 ];
 
+/** Offers the models of Ollama in opencode, which does not look for them itself. */
+export function withLocalModels(env: Record<string, string>, ollamaUrl: string, models: ModelInfo[]): Record<string, string> {
+	const usable = models.filter((m) => m.serverId === 'ollama' && m.chat && m.tools && !tooLarge(m));
+	if (!usable.length) return env;
+	const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT || '{}') as { provider?: Record<string, object> };
+	const ollama = {
+		npm: '@ai-sdk/openai-compatible',
+		name: 'Ollama',
+		options: { baseURL: `${ollamaUrl}/v1` },
+		models: Object.fromEntries(usable.map((m) => [m.name, { name: m.name, tool_call: true }])),
+	};
+	return { ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, provider: { ollama, ...config.provider } }) };
+}
+
 /** opencode edits without asking by default. This keeps the user's other settings. */
 export function openCodeEnv(existing = process.env.OPENCODE_CONFIG_CONTENT): Record<string, string> {
 	let config: Record<string, unknown> = {};
@@ -127,10 +141,27 @@ export function createServers(settings: ServerSettings, keyFor: (id: string) => 
 
 const REMOTE_CONTEXT_CAP = 100_000;
 const REMOTE_CONTEXT_GUESS = 32_000;
+const DEFAULT_CONTEXT = 16_384;
 
-/** How many tokens a request may use. Cloud requests are capped to keep the bill small. */
+const CONTEXT_STEPS = [32_768, 16_384, 8192];
+const SMALLEST_CONTEXT = 4096;
+
+/**
+ * The largest context that leaves the computer usable. A larger one makes a model
+ * take more memory and start slower, even when the chat is short.
+ */
+export function fittingContext({ size = 0, tokenBytes = 150_000 }: ModelInfo, memory = os.totalmem()): number {
+	const fits = (tokens: number, share: number) => size + tokens * tokenBytes <= memory * share;
+	return CONTEXT_STEPS.find((tokens) => fits(tokens, 0.25)) ?? (fits(8192, 0.5) ? 8192 : SMALLEST_CONTEXT);
+}
+
+/** How many tokens a request may use. A local setting of 0 leaves it to Butler. Cloud requests are capped to keep the bill small. */
 export function contextFor(server: ModelServer, model: ModelInfo, localSetting: number): number {
-	if (server.local) return Math.min(localSetting, model.contextLength ?? localSetting);
+	if (server.local) {
+		// Only Ollama lets a request choose. Others have it set in the server.
+		const tokens = localSetting || (server.id === 'ollama' ? fittingContext(model) : DEFAULT_CONTEXT);
+		return Math.min(tokens, model.contextLength ?? tokens);
+	}
 	return Math.min(model.contextLength ?? REMOTE_CONTEXT_GUESS, REMOTE_CONTEXT_CAP);
 }
 
@@ -144,9 +175,18 @@ export function tooLarge({ size }: ModelInfo, memory = os.totalmem()): boolean {
 	return size !== undefined && size > memory * 0.7;
 }
 
+/**
+ * The local model that suits this computer best: the largest one that can use notes and
+ * still answers quickly. Larger ones may run, but take minutes without a graphics card.
+ */
+export function bestLocal(models: ModelInfo[], memory = os.totalmem()): ModelInfo | undefined {
+	const able = models.filter((m) => m.chat && m.tools && !tooLarge(m, memory)).sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
+	return able.find((m) => !m.alwaysThinks && (m.size ?? 0) <= memory * 0.12) ?? able[able.length - 1];
+}
+
 /** The model to start with: one that can use notes, runs here and fits in memory, if there is one. */
 export function firstModel(models: ModelInfo[], isLocal: (model: ModelInfo) => boolean, memory = os.totalmem()): ModelInfo | undefined {
 	const chat = models.filter((m) => m.chat);
 	const fitting = chat.filter((m) => !tooLarge(m, memory));
-	return fitting.find((m) => m.tools && isLocal(m)) ?? fitting.find((m) => m.tools) ?? fitting[0] ?? chat[0];
+	return bestLocal(models.filter(isLocal), memory) ?? fitting.find((m) => m.tools) ?? fitting[0] ?? chat[0];
 }

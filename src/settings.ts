@@ -12,6 +12,7 @@ export type Selection = { type: 'model'; serverId: string; name: string } | { ty
 
 export interface ButlerSettings extends ServerSettings {
 	selection: Selection | null;
+	/** 0 means that Butler chooses. */
 	numCtx: number;
 	think: boolean;
 	autoApplyNew: boolean;
@@ -25,6 +26,8 @@ export interface ButlerSettings extends ServerSettings {
 	secrets: Record<string, string>;
 	/** Missing in settings saved by 1.0.0, which stored every agent as off. */
 	findsAgents: boolean;
+	/** Saved since the context length can be left to Butler. */
+	sizesContext: boolean;
 	/** An agent without a choice here is on when it is installed. */
 	agents: Record<string, { enabled?: boolean; command?: string }>;
 	customAgents: { id: string; name: string; command: string }[];
@@ -39,7 +42,7 @@ export const DEFAULT_SETTINGS: ButlerSettings = {
 	showOllamaCloud: false,
 	customServers: [],
 	selection: null,
-	numCtx: 16384,
+	numCtx: 0,
 	think: false,
 	autoApplyNew: false,
 	sendOpenNote: true,
@@ -49,6 +52,7 @@ export const DEFAULT_SETTINGS: ButlerSettings = {
 	linuxTerminal: '',
 	secrets: {},
 	findsAgents: true,
+	sizesContext: true,
 	agents: {},
 	customAgents: [],
 	agentOptions: {},
@@ -69,6 +73,9 @@ export function loadSettings(saved: Partial<ButlerSettings> | null): ButlerSetti
 	if (saved && !saved.findsAgents) {
 		for (const agent of Object.values(settings.agents)) if (!agent.enabled) delete agent.enabled;
 	}
+	// Before 1.4.0 this was saved for everyone, whether they chose it or not.
+	if (saved && !saved.sizesContext && settings.numCtx === 16384) settings.numCtx = 0;
+	settings.sizesContext = true;
 	return settings;
 }
 
@@ -143,12 +150,12 @@ export class ButlerSettingTab extends PluginSettingTab {
 			.addToggle((toggle) => toggle.setValue(settings.think).onChange((value) => this.store({ think: value })));
 		new Setting(containerEl)
 			.setName('Context length for local models')
-			.setDesc('In tokens. Higher values remember more but need more memory. For servers other than Ollama, use the value set in the server.')
+			.setDesc('In tokens. Leave it empty and Butler picks what fits your computer and the model. For servers other than Ollama, use the value set in the server.')
 			.addText((text) => {
 				text.inputEl.type = 'number';
-				text.setValue(String(settings.numCtx)).onChange((value) => {
+				text.setPlaceholder('Automatic').setValue(settings.numCtx ? String(settings.numCtx) : '').onChange((value) => {
 					const tokens = Math.round(Number(value));
-					if (tokens >= 2048) void this.store({ numCtx: tokens });
+					if (!value.trim() || tokens >= 2048) void this.store({ numCtx: value.trim() ? tokens : 0 });
 				});
 			});
 		if (process.platform === 'linux') {

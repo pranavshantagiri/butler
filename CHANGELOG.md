@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.0
+
+- Butler lists the models you installed with Ollama even while Ollama is off, and starts Ollama when you send a message.
+- A new list of models: grouped by where they run, with sizes, the best fit for your computer marked, and a warning for models too large for its memory.
+- opencode can use your Ollama models.
+- A new look for the panel. Steps in a row fold into one line, commands no longer fill the chat, cards show how many lines change and fold when you answer, and the start screen lists your earlier chats. Less used buttons moved to a menu.
+- Long chats use far fewer tokens, because the text of notes from earlier messages is shortened before it is sent again.
+- Replies show how many tokens they took and how long, when the server reports it.
+- Text that repeats in every request is reused with Anthropic, which costs less.
+- The context size for Ollama is chosen to fit your memory. You can still set it yourself.
+- Rejecting a change ends the request, so a model can no longer claim it was done.
+- Notices use the normal muted color again.
+
 ## 1.3.0
 
 - Notes, folders and tags that Butler mentions are links. Click one to open the note, show the folder in the file explorer, or search for the tag. This works in replies, in what Butler says it did, and on cards. Only things that exist in your vault become links.

@@ -18,11 +18,15 @@ Your AI assistant for Obsidian. Ask for something in the sidebar, look at the pr
 
 | | Examples | Setup |
 | --- | --- | --- |
-| Local models | Ollama, LM Studio, llama.cpp | Start the server. Butler finds its models. |
+| Local models | Ollama, LM Studio, llama.cpp | Butler lists the models you installed with Ollama, even while Ollama is off, and starts it when you send a message. For the others, start the server first. |
 | Cloud models | OpenAI, Anthropic, Google Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI, any OpenAI-compatible server | Add your key in the settings. |
 | Coding agents | opencode, pi, Claude Code, Codex, Gemini CLI, GitHub Copilot, Qwen Code, Kimi Code, Goose, any program that speaks the [Agent Client Protocol](https://agentclientprotocol.com) | Install the agent and sign in to it once. Butler finds it and lists it with the models. pi, Claude Code and Codex also need a connector, and Butler shows the command for it. |
 
-To start with a local model, install [Ollama](https://ollama.com), run `ollama pull qwen3:8b`, and press refresh in the panel. Models need tool support to work with notes. Others are marked “chat only”, and models that may not fit in your memory are marked too. Very small models often misunderstand requests, so use the largest one your computer runs comfortably. Without a graphics card, models that always think first, such as `qwen3:4b`, can take minutes. `qwen3:1.7b` is much faster and handles simple edits, but do not rely on it for questions about long notes.
+To start with a local model, install [Ollama](https://ollama.com), run `ollama pull qwen3:1.7b`, and open the list of models in the panel. The list marks the model that fits your computer best. Models need tool support to work with notes. Others are marked “chat only”, and models that may not fit in your memory are marked too. Very small models often misunderstand requests, so use the largest one your computer runs comfortably, such as `qwen3:8b` with a good graphics card. Without a graphics card, models that always think first, such as `qwen3:4b`, can take minutes. `qwen3:1.7b` is much faster and handles simple edits, but do not rely on it for questions about long notes.
+
+opencode can use your Ollama models too: pick one under **Model** below the message box. It sends long instructions with every message, so on a computer without a graphics card an answer can take minutes. Choosing the model itself in Butler is much faster.
+
+**Tokens.** Butler shows how many tokens a reply took when the server reports it. Text of notes from earlier messages is shortened before it is sent again, and the model can read the note again if it needs to. Repeated text is marked for reuse with Anthropic, which charges less for it. For Ollama, Butler picks a context size that fits your memory, which you can change in the settings.
 
 ## Install
 
@@ -53,7 +57,7 @@ When you use a cloud model, your messages and the notes it reads are sent to tha
 - opencode is told to ask before it edits files or runs commands. pi never asks. The others follow their own settings.
 - Butler compares the vault before and after each request, so Undo covers the text files an agent changed there. It does not cover other kinds of files, files over 2 MB, or anything outside the vault.
 
-**Programs.** To find coding agents, Butler looks at the names of installed programs, without running them. It starts a program only when you use a coding agent or the terminal button.
+**Programs.** To find coding agents, Butler looks at the names of installed programs, without running them. To list your Ollama models while Ollama is off, it reads the list Ollama keeps on your disk (usually `.ollama/models` in your home folder). It starts a program only when you use a coding agent, the terminal button, or an Ollama model while Ollama is off. Ollama then keeps running, as if you had started it yourself.
 
 ## Development
 

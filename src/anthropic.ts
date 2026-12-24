@@ -12,6 +12,8 @@ interface StreamEvent {
 	type?: string;
 	index?: number;
 	content_block?: Block;
+	message?: { usage?: { input_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number } };
+	usage?: { output_tokens?: number };
 	delta?: {
 		type?: string;
 		text?: string;
@@ -65,6 +67,8 @@ export class AnthropicServer implements ModelServer {
 					model: request.model.name,
 					max_tokens: Math.min(request.model.maxOutput ?? DEFAULT_MAX_OUTPUT, DEFAULT_MAX_OUTPUT),
 					stream: true,
+					// Reads what it already saw from a cache, at a fraction of the price.
+					cache_control: { type: 'ephemeral' },
 					messages: this.toMessages(request.messages),
 					...(system ? { system } : {}),
 					...(request.think ? { thinking: { type: 'adaptive', display: 'summarized' } } : {}),
@@ -88,6 +92,11 @@ export class AnthropicServer implements ModelServer {
 					switch (event.type) {
 						case 'error':
 							throw new Error(errorFromPayload(event) ?? 'Anthropic reported an error.');
+						case 'message_start': {
+							const { input_tokens: fresh = 0, cache_read_input_tokens: reused = 0, cache_creation_input_tokens: stored = 0 } = event.message?.usage ?? {};
+							result.usage = { read: fresh + reused + stored, reused, written: 0 };
+							break;
+						}
 						case 'content_block_start':
 							if (event.content_block) blocks[index] = { ...event.content_block };
 							break;
@@ -109,6 +118,7 @@ export class AnthropicServer implements ModelServer {
 							break;
 						}
 						case 'message_delta':
+							if (result.usage) result.usage.written = event.usage?.output_tokens ?? 0;
 							if (delta?.stop_reason === 'max_tokens' || delta?.stop_reason === 'model_context_window_exceeded') {
 								result.truncated = true;
 							}

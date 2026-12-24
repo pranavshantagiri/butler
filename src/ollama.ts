@@ -27,6 +27,23 @@ interface OllamaChunk {
 	};
 	done?: boolean;
 	done_reason?: string;
+	prompt_eval_count?: number;
+	eval_count?: number;
+}
+
+/** How much memory a model needs for each token it keeps in mind, or undefined if its file does not say. */
+function tokenBytes(info: Record<string, unknown>): number | undefined {
+	const value = (end: string): number | undefined => {
+		const found = Object.entries(info).find(([key]) => key.endsWith(end))?.[1];
+		return typeof found === 'number' ? found : undefined;
+	};
+	const layers = value('.block_count');
+	const heads = value('.attention.head_count');
+	const length = value('.embedding_length');
+	const keys = value('.attention.head_count_kv') ?? heads;
+	const perHead = value('.attention.key_length') ?? (length && heads ? length / heads : undefined);
+	// Keys and values, two bytes each.
+	return layers && keys && perHead ? layers * keys * perHead * 4 : undefined;
 }
 
 export class OllamaServer implements ModelServer {
@@ -47,6 +64,15 @@ export class OllamaServer implements ModelServer {
 		return Promise.all(local.map((m) => this.describe(m.name, m.remote_host ? undefined : m.size)));
 	}
 
+	async isUp(): Promise<boolean> {
+		try {
+			await requestJson(`${this.url}/api/version`, { timeoutMs: LIST_TIMEOUT_MS });
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	private async describe(name: string, size?: number): Promise<ModelInfo> {
 		const info: ModelInfo = { serverId: this.id, name, chat: true, tools: false, thinking: false, size };
 		try {
@@ -64,6 +90,7 @@ export class OllamaServer implements ModelServer {
 			}
 			const length = Object.entries(show.model_info ?? {}).find(([key]) => key.endsWith('.context_length'));
 			if (typeof length?.[1] === 'number') info.contextLength = length[1];
+			info.tokenBytes = tokenBytes(show.model_info ?? {});
 		} catch {
 			// Still list the model. Without details it is treated as chat only.
 		}
@@ -107,6 +134,7 @@ export class OllamaServer implements ModelServer {
 					for (const call of calls ?? []) result.toolCalls.push(fromOllamaCall(call));
 					if (chunk.done) {
 						finished = true;
+						if (chunk.eval_count !== undefined) result.usage = { read: chunk.prompt_eval_count ?? 0, reused: 0, written: chunk.eval_count };
 						result.truncated = chunk.done_reason === 'length';
 					}
 				},

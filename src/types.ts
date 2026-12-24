@@ -41,10 +41,14 @@ export interface ModelInfo {
 	chat: boolean;
 	tools: boolean;
 	thinking: boolean;
-	/** The size of a local model in bytes, if the server tells. */
 	/** It thinks before every reply, and asking it not to only mixes the two. */
 	alwaysThinks?: boolean;
+	/** Installed, but its server is off. */
+	asleep?: boolean;
+	/** The size of a local model in bytes, if the server tells. */
 	size?: number;
+	/** Memory that each token of context takes, in bytes. */
+	tokenBytes?: number;
 	contextLength?: number;
 	maxOutput?: number;
 }
@@ -71,6 +75,15 @@ export interface ChatResult {
 	/** True when the reply was cut off because it hit the length limit. */
 	truncated: boolean;
 	raw?: ChatMessage['raw'];
+	usage?: Usage;
+}
+
+/** Tokens, as counted by the server. */
+export interface Usage {
+	read: number;
+	/** The part of them that was reused from the request before. */
+	reused: number;
+	written: number;
 }
 
 export interface ModelServer {

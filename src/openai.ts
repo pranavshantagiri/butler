@@ -12,6 +12,9 @@ import {
 	ToolsUnsupportedError,
 } from './types';
 
+/** These understand the request to count tokens. Others may refuse it. */
+const COUNTS_TOKENS = new Set(['lmstudio', 'llamacpp', 'openai', 'gemini', 'openrouter', 'groq', 'deepseek', 'xai']);
+
 const LOCAL_LIST_TIMEOUT_MS = 2500;
 const REMOTE_LIST_TIMEOUT_MS = 10000;
 
@@ -19,6 +22,7 @@ const REMOTE_LIST_TIMEOUT_MS = 10000;
 const NOT_CHAT = /embed|whisper|tts|dall-e|image|moderation|transcri|realtime|audio|sora|veo|imagen|rerank|guard|ocr/i;
 
 interface StreamChunk {
+	usage?: { prompt_tokens?: number; completion_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } } | null;
 	choices?: {
 		delta?: {
 			content?: string | null;
@@ -88,6 +92,7 @@ export class OpenAiServer implements ModelServer {
 					model: request.model.name,
 					messages: request.messages.map((m) => this.toMessage(m)),
 					stream: true,
+					...(COUNTS_TOKENS.has(this.id) ? { stream_options: { include_usage: true } } : {}),
 					// Cloud services disagree on these two, and their defaults are sensible.
 					...(this.local ? { temperature: 0.2, max_tokens: request.maxTokens } : {}),
 					...(tools?.length ? { tools } : {}),
@@ -112,6 +117,10 @@ export class OpenAiServer implements ModelServer {
 					const chunk = JSON.parse(data) as StreamChunk;
 					const error = errorFromPayload(chunk);
 					if (error) throw new Error(error);
+					if (chunk.usage) {
+						const { prompt_tokens: read = 0, completion_tokens: written = 0, prompt_tokens_details: details } = chunk.usage;
+						result.usage = { read, reused: details?.cached_tokens ?? 0, written };
+					}
 					const choice = chunk.choices?.[0];
 					if (!choice) return;
 					const thinking = choice.delta?.reasoning_content ?? choice.delta?.reasoning;

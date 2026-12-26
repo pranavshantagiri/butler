@@ -1,6 +1,6 @@
 # Butler
 
-Your AI assistant for Obsidian. Ask for something in the sidebar, look at the proposed changes, and apply or reject them. Butler works with models on your own computer, cloud models with your own key, and coding agents such as opencode and pi.
+An AI assistant for Obsidian that asks before it touches your notes. Tell it what you want in the sidebar, look at the changes, then apply or reject them. It runs on a model on your own computer, a cloud model with your own key, or a coding agent such as opencode or pi.
 
 ![The Butler panel showing a proposed note with Apply and Reject buttons](docs/panel.png)
 
@@ -22,7 +22,11 @@ Your AI assistant for Obsidian. Ask for something in the sidebar, look at the pr
 | Cloud models | OpenAI, Anthropic, Google Gemini, OpenRouter, Groq, Mistral, DeepSeek, xAI, any OpenAI-compatible server | Add your key in the settings. |
 | Coding agents | opencode, pi, Claude Code, Codex, Gemini CLI, GitHub Copilot, Qwen Code, Kimi Code, Goose, any program that speaks the [Agent Client Protocol](https://agentclientprotocol.com) | Install the agent and sign in to it once. Butler finds it and lists it with the models. pi, Claude Code and Codex also need a connector, and Butler shows the command for it. |
 
-To start with a local model, install [Ollama](https://ollama.com), run `ollama pull qwen3:1.7b`, and open the list of models in the panel. The list marks the model that fits your computer best. Models need tool support to work with notes. Others are marked “chat only”, and models that may not fit in your memory are marked too. Very small models often misunderstand requests, so use the largest one your computer runs comfortably, such as `qwen3:8b` with a good graphics card. Without a graphics card, models that always think first, such as `qwen3:4b`, can take minutes. `qwen3:1.7b` is much faster and handles simple edits, but do not rely on it for questions about long notes.
+**New to local models?** Install [Ollama](https://ollama.com), run `ollama pull qwen3:1.7b` and pick it in the panel. Butler marks the model that fits your computer best.
+
+- **No graphics card:** `qwen3:1.7b` is quick and fine for simple edits. Don't trust it with long notes. `qwen3:4b` always thinks first and can take minutes.
+- **A good graphics card:** go bigger, such as `qwen3:8b`. Small models often misunderstand.
+- Models marked “chat only” can't work with your notes.
 
 opencode can use your Ollama models too: pick one under **Model** below the message box. It sends long instructions with every message, so on a computer without a graphics card an answer can take minutes. Choosing the model itself in Butler is much faster.
 
@@ -30,11 +34,9 @@ opencode can use your Ollama models too: pick one under **Model** below the mess
 
 ## Install
 
-In Obsidian, open **Settings → Community plugins → Browse** and search for Butler.
+In Obsidian, open **Settings → Community plugins → Browse** and search for Butler. It needs the desktop app, version 1.11.4 or later.
 
-If it is not listed there yet, download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/pranavshantagiri/butler/releases/latest) into `.obsidian/plugins/butler` in your vault, then turn Butler on under **Community plugins**.
-
-Butler needs the desktop app, version 1.11.4 or later.
+By hand: download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/pranavshantagiri/butler/releases/latest) into `.obsidian/plugins/butler` in your vault, then turn Butler on under **Community plugins**.
 
 ## Privacy and safety
 

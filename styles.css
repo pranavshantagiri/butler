@@ -691,6 +691,13 @@
 	flex-shrink: 0;
 }
 
+.butler-chip img {
+	width: 20px;
+	height: 20px;
+	border-radius: var(--radius-s);
+	object-fit: cover;
+}
+
 .butler-chip-text {
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -725,6 +732,27 @@
 	margin-inline-start: auto;
 	color: var(--text-faint);
 	font-size: var(--font-ui-smaller);
+}
+
+/* A saved prompt: its name above its text */
+
+.butler-prompt {
+	align-items: flex-start;
+}
+
+.butler-prompt .setting-item-info {
+	display: none;
+}
+
+.butler-prompt .setting-item-control {
+	flex: 1;
+	align-items: flex-start;
+}
+
+.butler-prompt textarea {
+	flex: 1;
+	min-height: 60px;
+	resize: vertical;
 }
 
 .butler-instructions {

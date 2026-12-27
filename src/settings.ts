@@ -4,6 +4,7 @@ import { App, Notice, PluginSettingTab, SecretComponent, Setting } from 'obsidia
 import { AgentState } from './detect';
 import { checkLocalUrl, checkServerUrl } from './http';
 import type ButlerPlugin from './main';
+import { DEFAULT_PROMPTS, SavedPrompt } from './prompts';
 import { AGENT_PRESETS, CLOUD_SERVICES, installText, ServerSettings } from './providers';
 import { Project } from './tools';
 import { errorText } from './types';
@@ -20,6 +21,9 @@ export interface ButlerSettings extends ServerSettings {
 	saveChats: boolean;
 	/** Added to every chat. */
 	instructions: string;
+	prompts: SavedPrompt[];
+	/** Keep an index that finds notes by topic. */
+	byMeaning: boolean;
 	projects: Project[];
 	linuxTerminal: string;
 	/** Which entry of Obsidian's secret storage holds the key of a service. */
@@ -48,6 +52,8 @@ export const DEFAULT_SETTINGS: ButlerSettings = {
 	sendOpenNote: true,
 	saveChats: true,
 	instructions: '',
+	prompts: DEFAULT_PROMPTS,
+	byMeaning: false,
 	projects: [],
 	linuxTerminal: '',
 	secrets: {},
@@ -165,6 +171,18 @@ export class ButlerSettingTab extends PluginSettingTab {
 				.addText((text) => text.setValue(settings.linuxTerminal).onChange((value) => this.store({ linuxTerminal: value })));
 		}
 
+		new Setting(containerEl)
+			.setName('Find notes by meaning')
+			.setDesc('Finds notes about a topic even if they use other words. An Ollama model on this computer reads your notes for it, and the index stays in the plugin folder.')
+			.addToggle((toggle) =>
+				toggle.setValue(settings.byMeaning).onChange(async (value) => {
+					await this.store({ byMeaning: value });
+					if (value) await this.plugin.startMeaning();
+					else await this.plugin.meaning.clear();
+				}),
+			);
+
+		this.addPrompts(containerEl);
 		this.addLocalServers(containerEl);
 		this.addCloudServices(containerEl);
 		this.addAgents(containerEl);
@@ -228,6 +246,48 @@ export class ButlerSettingTab extends PluginSettingTab {
 			.setName('Show cloud models from Ollama')
 			.setDesc('These run on Ollama’s computers, so your messages and the notes they read are sent there.')
 			.addToggle((toggle) => toggle.setValue(settings.showOllamaCloud).onChange((value) => this.store({ showOllamaCloud: value })));
+	}
+
+	private addPrompts(containerEl: HTMLElement): void {
+		const { settings } = this.plugin;
+		new Setting(containerEl)
+			.setName('Saved prompts')
+			.setDesc('Type / in the message box to use one. Each is also a command, so you can give it a hotkey.')
+			.setHeading()
+			.addButton((button) =>
+				button.setButtonText('Add prompt').onClick(async () => {
+					settings.prompts.push({ id: newId('prompt'), name: '', text: '' });
+					await this.plugin.saveSettings();
+					this.display();
+				}),
+			);
+		for (const prompt of settings.prompts) {
+			const save = async () => {
+				await this.plugin.saveSettings();
+				this.plugin.registerPrompts();
+			};
+			new Setting(containerEl)
+				.setClass('butler-prompt')
+				.addText((text) =>
+					text.setPlaceholder('Name').setValue(prompt.name).onChange(async (value) => {
+						prompt.name = value.trim();
+						await save();
+					}),
+				)
+				.addTextArea((area) =>
+					area.setPlaceholder('What Butler should do').setValue(prompt.text).onChange(async (value) => {
+						prompt.text = value;
+						await save();
+					}),
+				)
+				.addExtraButton((button) =>
+					button.setIcon('trash-2').setTooltip('Remove').onClick(async () => {
+						settings.prompts.remove(prompt);
+						await save();
+						this.display();
+					}),
+				);
+		}
 	}
 
 	private addSecret(setting: Setting, id: string): void {

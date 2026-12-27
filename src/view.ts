@@ -2,19 +2,20 @@ import * as os from 'os';
 import * as path from 'path';
 import { App, FuzzyMatch, FuzzySuggestModal, FileView, getAllTags, ItemView, Keymap, MarkdownView, Menu, Modal, moment, Notice, setIcon, Setting, TFile, TFolder, WorkspaceLeaf } from 'obsidian';
 import { AcpAgent, AgentOption, AgentToolCall, PermissionOption } from './acp';
-import { runAgent, StopReason } from './agent';
+import { AFTER_REJECTION, runAgent, StopReason } from './agent';
 import { Chat, ChatItem, chatTitle } from './chats';
 import { addedChars, agentPreamble, buildRequest, NAMED_NOTE_CHARS, namedNotes, OpenNote, SHORT_NOTE_CHARS, systemPrompt } from './context';
 import { diffLines, DiffLine } from './diff';
 import { parseReply, Part } from './format';
 import { findLinks, Lookup, Target, wholeTarget } from './links';
 import type ButlerPlugin from './main';
-import { isTextFile } from './paths';
+import { isImage, isPdf, isTextFile } from './paths';
 import { toList, wantsGroups, wantsList } from './lists';
 import { findOllama, installedModels, startOllama } from './local';
 import { OllamaServer } from './ollama';
 import { AGENT_PRESETS, bestLocal, contextFor, firstModel, installText, tooLarge, withLocalModels } from './providers';
 import { isOurNote, listEligibleFiles, rememberNote, scanProject } from './scan';
+import { Embedder, Hit, searchModel, wantedTopic } from './meaning';
 import { ConfiguredAgent, enabledAgents, Selection } from './settings';
 import { cardIcon, fileSize, shortCount, toStep } from './steps';
 import { compareSnapshots, Snapshot, takeSnapshot } from './snapshot';
@@ -31,6 +32,11 @@ const MAX_CARD_LINES = 400;
 const MAX_ADDED_NOTES = 10;
 const TAGS_MS = 5000;
 const MAX_RECENT = 3;
+const MAX_IMAGES = 4;
+const MAX_IMAGE_SIDE = 1280;
+/** Small, and good enough on any computer. */
+const SEARCH_MODEL = 'nomic-embed-text';
+const SNIPPET_CHARS = 140;
 /** A panel that opens again soon goes on with the last chat. Later it starts a new one. */
 const RESUME_MS = 12 * 60 * 60 * 1000;
 
@@ -110,6 +116,8 @@ export class ButlerView extends ItemView {
 	private items: ChatItem[] = [];
 	/** Notes the user added to the next message. */
 	private added: string[] = [];
+	/** Pictures the user added to the next message. */
+	private images: { name: string; data: string }[] = [];
 	/** The open note, if only its name went along because it is long. */
 	private unread = '';
 	/** The last note the user was told this about. */
@@ -176,11 +184,23 @@ export class ButlerView extends ItemView {
 		const footer = contentEl.createDiv({ cls: 'butler-footer' });
 		const box = footer.createDiv({ cls: 'butler-box' });
 		this.contextEl = box.createDiv({ cls: 'butler-context' });
-		this.inputEl = box.createEl('textarea', { attr: { rows: '1', placeholder: 'Ask Butler' } });
+		this.inputEl = box.createEl('textarea', { attr: { rows: '1', placeholder: 'Ask Butler, or type / for prompts' } });
 		this.registerDomEvent(this.inputEl, 'input', (event) => {
 			this.fitInput();
 			const before = this.inputEl.value.slice(0, this.inputEl.selectionStart);
 			if ((event as InputEvent).data === '@' && /(^|\s)@$/.test(before)) this.pickNote(true);
+			if ((event as InputEvent).data === '/' && this.inputEl.value === '/') this.pickPrompt(false);
+		});
+		this.registerDomEvent(this.inputEl, 'paste', (event) => {
+			const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'));
+			if (!files.length) return;
+			event.preventDefault();
+			for (const file of files) void this.addImage(file, file.name);
+		});
+		this.registerDomEvent(box, 'dragover', (event) => event.preventDefault());
+		this.registerDomEvent(box, 'drop', (event) => {
+			event.preventDefault();
+			void this.addDropped(event);
 		});
 		this.registerDomEvent(this.inputEl, 'keydown', (event) => {
 			// While an input method is composing, Enter picks a word.
@@ -194,7 +214,7 @@ export class ButlerView extends ItemView {
 		this.pickerTextEl = this.pickerEl.createSpan({ cls: 'butler-picker-text', text: 'Looking for models…' });
 		setIcon(this.pickerEl.createSpan({ cls: 'butler-picker-icon' }), 'chevron-down');
 		this.registerDomEvent(this.pickerEl, 'click', () => this.pickModel());
-		this.iconButton(row, 'at-sign', 'Add a note', () => this.pickNote(false));
+		this.iconButton(row, 'at-sign', 'Add a note, PDF or picture', () => this.pickNote(false));
 		this.sendEl = row.createEl('button', { cls: 'butler-send mod-cta' });
 		this.registerDomEvent(this.sendEl, 'click', () => {
 			if (this.stop) this.stop.abort();
@@ -273,7 +293,9 @@ export class ButlerView extends ItemView {
 		const open = this.openNote();
 		const ideas: [string, string][] = open?.selection
 			? [['wand-2', 'Rewrite the selected text to be clearer'], ['spell-check', 'Fix the spelling and grammar of the selected text'], ['align-left', 'Summarize the selected text']]
-			: open
+			: open && isPdf(open.path)
+				? [['align-left', 'Summarize this PDF'], ['list-checks', 'List the main points of this PDF']]
+				: open
 				? [['align-left', 'Summarize this note'], ['list-checks', 'List the open tasks in this note'], ['tags', 'Group this note by tag']]
 				: [['search', 'Find my notes about '], ['file-plus', 'Create a note called ']];
 		for (const [icon, text] of ideas) {
@@ -312,6 +334,8 @@ export class ButlerView extends ItemView {
 		const add = (title: string, icon: string, action: () => void) => menu.addItem((item) => item.setTitle(title).setIcon(icon).onClick(action));
 		add('Earlier chats', 'history', () => this.pickChat());
 		menu.addSeparator();
+		add('Saved prompts', 'text-cursor-input', () => this.pickPrompt(true));
+		add('Find related notes', 'waypoints', () => void this.relatedNotes());
 		add('Turn drawn tables into real ones', 'table', () => void this.fixTables());
 		add('Turn a project into notes', 'folder-input', () => this.pickProject());
 		add('Open terminal in vault folder', 'square-terminal', () => void this.plugin.openTerminal());
@@ -338,7 +362,7 @@ export class ButlerView extends ItemView {
 		const { workspace } = this.app;
 		const view = workspace.getMostRecentLeaf(workspace.rootSplit)?.view;
 		const file = view instanceof FileView ? view.file : null;
-		if (!file || !isTextFile(file.path)) return null;
+		if (!file || !(isTextFile(file.path) || isPdf(file.path))) return null;
 		const editor = view instanceof MarkdownView && view.getMode() === 'source' ? view.editor : null;
 		const selection = editor?.getSelection() ?? '';
 		return { path: file.path, selection: selection.trim() ? selection : '', at: editor ? editor.posToOffset(editor.getCursor('from')) : 0 };
@@ -349,17 +373,19 @@ export class ButlerView extends ItemView {
 		const open = this.openNote();
 		const words = open?.selection ? open.selection.trim().split(/\s+/).length : 0;
 		const selected = words ? `, ${words} ${words === 1 ? 'word' : 'words'} selected` : '';
-		const chips = [
+		const chips: { path: string; text: string; icon: string; data?: string; remove: () => void }[] = [
 			...(open ? [{ path: open.path, text: `${baseName(open.path)}${selected}`, icon: words ? 'text-select' : 'file-text', remove: () => (this.leftOut = open.path) }] : []),
 			...this.added.map((path) => ({ path, text: baseName(path), icon: 'at-sign', remove: () => void this.added.remove(path) })),
+			...this.images.map((image) => ({ path: image.name, text: image.name, icon: 'image', data: image.data, remove: () => void this.images.remove(image) })),
 		];
-		const state = JSON.stringify(chips);
+		const state = JSON.stringify(chips.map(({ data, ...chip }) => ({ ...chip, data: data?.length })));
 		if (this.contextEl.dataset.state === state) return;
 		this.contextEl.dataset.state = state;
 		this.contextEl.empty();
-		for (const { path, text, icon, remove } of chips) {
+		for (const { path, text, icon, data, remove } of chips) {
 			const chip = this.contextEl.createDiv({ cls: 'butler-chip', attr: { title: path } });
-			setIcon(chip.createSpan({ cls: 'butler-chip-icon' }), icon);
+			if (data) chip.createEl('img', { attr: { src: `data:image/jpeg;base64,${data}`, alt: '' } });
+			else setIcon(chip.createSpan({ cls: 'butler-chip-icon' }), icon);
 			chip.createSpan({ cls: 'butler-chip-text', text });
 			const button = chip.createEl('button', { cls: 'clickable-icon', attr: { 'aria-label': `Leave out ${baseName(path)}` } });
 			setIcon(button, 'x');
@@ -380,18 +406,85 @@ export class ButlerView extends ItemView {
 		const caret = this.inputEl.selectionStart;
 		const files = this.app.vault
 			.getFiles()
-			.filter((file) => isTextFile(file.path) && !this.added.includes(file.path))
+			.filter((file) => (isTextFile(file.path) || isPdf(file.path) || isImage(file.path)) && !this.added.includes(file.path))
 			.sort((a, b) => b.stat.mtime - a.stat.mtime);
-		new PickModal(this.app, 'Add a note to your message', files, (f) => baseName(f.path), (file) => {
+		new PickModal(this.app, 'Add a note, PDF or picture', files, (f) => baseName(f.path), (file) => {
 			if (typed) {
 				const { value } = this.inputEl;
 				if (value[caret - 1] === '@') this.inputEl.value = value.slice(0, caret - 1) + value.slice(caret);
 				this.fitInput();
 			}
-			this.added.push(file.path);
-			this.showContext();
+			void this.addFile(file);
 			this.inputEl.focus();
 		}, (f) => (f.parent && !f.parent.isRoot() ? f.parent.path : '')).open();
+	}
+
+	private async addFile(file: TFile): Promise<void> {
+		if (isImage(file.path)) await this.addImage(new Blob([await this.app.vault.readBinary(file)]), file.name);
+		else if (!this.added.includes(file.path) && this.added.length < MAX_ADDED_NOTES) this.added.push(file.path);
+		this.showContext();
+	}
+
+	/** Makes a picture small enough for a model, and a JPEG, which all of them read. */
+	private async addImage(source: Blob, name: string): Promise<void> {
+		if (this.images.length >= MAX_IMAGES) {
+			new Notice(`You can add up to ${MAX_IMAGES} pictures to a message.`);
+			return;
+		}
+		try {
+			const picture = await createImageBitmap(source);
+			const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(picture.width, picture.height));
+			const canvas = createEl('canvas');
+			canvas.width = Math.max(1, Math.round(picture.width * scale));
+			canvas.height = Math.max(1, Math.round(picture.height * scale));
+			const pen = canvas.getContext('2d')!;
+			// A JPEG has no transparency, and black would hide dark drawings.
+			pen.fillStyle = 'white';
+			pen.fillRect(0, 0, canvas.width, canvas.height);
+			pen.drawImage(picture, 0, 0, canvas.width, canvas.height);
+			picture.close();
+			this.images.push({ name: name || 'Picture', data: canvas.toDataURL('image/jpeg', 0.85).split(',')[1]! });
+			this.showContext();
+		} catch {
+			new Notice(`Could not read the picture ${name}.`);
+		}
+	}
+
+	/** Pictures from outside, and files dragged from Obsidian's own list. */
+	private async addDropped(event: DragEvent): Promise<void> {
+		const pictures = Array.from(event.dataTransfer?.files ?? []).filter((file) => file.type.startsWith('image/'));
+		const links = (event.dataTransfer?.getData('text/plain') ?? '').split('\n').filter((line) => line.startsWith('obsidian://open?'));
+		for (const picture of pictures) await this.addImage(picture, picture.name);
+		for (const link of links) {
+			const name = new URL(link).searchParams.get('file') ?? '';
+			const file = this.app.metadataCache.getFirstLinkpathDest(name, '') ?? this.app.vault.getFileByPath(name);
+			if (file && (isTextFile(file.path) || isPdf(file.path) || isImage(file.path))) await this.addFile(file);
+			else new Notice(`Butler cannot read ${name}.`);
+		}
+		if (pictures.length || links.length) this.inputEl.focus();
+	}
+
+	/** Chooses a saved prompt, to run at once or to change first. */
+	pickPrompt(run: boolean): void {
+		const prompts = this.plugin.settings.prompts.filter(({ name, text }) => name && text.trim());
+		new PickModal(this.app, 'Choose a saved prompt', prompts, (p) => p.name, (prompt) => {
+			if (run) {
+				this.runPrompt(prompt.text);
+				return;
+			}
+			this.inputEl.value = prompt.text;
+			this.fitInput();
+			this.inputEl.focus();
+		}, (p) => p.text).open();
+	}
+
+	runPrompt(text: string): void {
+		if (this.plugin.busy) {
+			new Notice('Butler is still busy.');
+			return;
+		}
+		this.leftOut = '';
+		void this.send(text);
 	}
 
 	/** Called from the editor menu. The selection is picked up by itself. */
@@ -506,6 +599,7 @@ export class ButlerView extends ItemView {
 				const cloud = !server.local || /[-:]cloud$/i.test(model.name);
 				const notes = [];
 				if (model.size !== undefined && !cloud) notes.push(fileSize(model.size));
+				if (model.vision && model.chat) notes.push('Sees pictures');
 				if (!model.chat) notes.push('Cannot chat');
 				else if (tooLarge(model)) notes.push('Too large for the memory of this computer');
 				else if (!model.tools) notes.push('Chat only, cannot use notes');
@@ -638,22 +732,25 @@ export class ButlerView extends ItemView {
 		}
 	}
 
-	private async send(): Promise<void> {
-		const text = this.inputEl.value.trim();
+	private async send(given?: string): Promise<void> {
+		const text = (given ?? this.inputEl.value).trim() || (this.images.length ? 'What is in this picture?' : '');
 		if (!text || this.plugin.busy) return;
 		const selected = this.selected();
 		if (!selected) {
 			this.addNotice('Choose a model first. If the list is empty, start your model server and press refresh.', true);
 			return;
 		}
+		const { images } = this;
+		if (images.length && !this.canSee(selected)) return;
 		const open = this.openNote();
 		const added = this.added;
-		let drawnTables = open !== null && fixTables(open.selection || ((await this.plugin.vault.read(open.path)) ?? '')).tables > 0;
+		const drawnTables = open !== null && !isPdf(open.path) && fixTables(open.selection || ((await this.plugin.vault.read(open.path)) ?? '')).tables > 0;
 		if (this.plugin.busy) return;
-		const label = [...(open ? [open.selection ? `${baseName(open.path)} (selected text)` : baseName(open.path)] : []), ...added.map(baseName)].join(', ');
-		this.inputEl.value = '';
+		const label = [...(open ? [open.selection ? `${baseName(open.path)} (selected text)` : baseName(open.path)] : []), ...added.map(baseName), ...images.map(({ name }) => name)].join(', ');
+		if (given === undefined) this.inputEl.value = '';
 		this.fitInput();
 		this.added = [];
+		this.images = [];
 		this.showContext();
 		this.lastReply = null;
 		this.usage = null;
@@ -669,7 +766,7 @@ export class ButlerView extends ItemView {
 			const sameSelection = selection !== '' && selection === this.sentSelection;
 			this.sentSelection = selection;
 			// On this computer the note itself costs nothing, and small models often forget to read it.
-			const whole = open && local && !added.includes(open.path) ? await this.plugin.vault.read(open.path) : null;
+			const whole = open && local && !added.includes(open.path) ? await this.noteText(open.path) : null;
 			const short = whole !== null && whole.length <= SHORT_NOTE_CHARS;
 			const full = open && short ? { ...open, text: whole } : open && whole !== null && !open.selection ? { ...open, textLeftOut: canRead } : open;
 			this.unread = open && full?.textLeftOut ? open.path : '';
@@ -678,7 +775,7 @@ export class ButlerView extends ItemView {
 			if (sent) this.sentText = sent;
 			const notes = await Promise.all(
 				added.map(async (path) => {
-					const content = withText ? await this.plugin.vault.read(path) : null;
+					const content = withText ? await this.noteText(path) : null;
 					return content === null ? { path } : { path, text: content };
 				}),
 			);
@@ -692,14 +789,14 @@ export class ButlerView extends ItemView {
 			return buildRequest({ text, today: this.plugin.today(), open: full, sameSelection, sameText, notes, named, namedText, undone, maxChars: addedChars(context), tools: withText && canRead, drawnTables: withText && canRead && drawnTables });
 		};
 		await this.task(async (signal) => {
-			if (open && (await this.doItself(open, drawnTables, text, signal))) return;
-			// Rejected, so something else was meant.
-			if (wantsTables(text)) drawnTables = false;
+			const topic = this.plugin.settings.byMeaning && !images.length ? wantedTopic(text) : null;
+			if (topic && (await this.listNotes(topic, text, signal))) return;
+			if (open && !isPdf(open.path) && (await this.doItself(open, drawnTables, text, signal))) return;
 			if (signal.aborted) return;
 			if ('agent' in selected) await this.runCodingAgent(selected.agent, request, text, signal);
 			else {
 				const ready = await this.wake(selected, signal);
-				if (ready) await this.runModel(ready, request, text, open && { ...open, at: open.at ?? 0, drawnTables }, signal);
+				if (ready) await this.runModel(ready, request, text, open && { ...open, at: open.at ?? 0, drawnTables }, signal, images.map(({ data }) => data));
 			}
 		});
 		this.addReplyActions(this.lastReply, this.usage);
@@ -727,8 +824,151 @@ export class ButlerView extends ItemView {
 			autoApplyNew: () => this.plugin.settings.autoApplyNew,
 			open,
 			local,
+			...(this.plugin.settings.byMeaning ? { byMeaning: (query: string) => this.findByMeaning(query, signal, false).catch(() => []) } : {}),
 			approve: (proposal) => this.askProposal(proposal, signal),
 			onActivity: (message) => this.addActivity(message),
+		});
+	}
+
+	private async noteText(path: string): Promise<string | null> {
+		try {
+			return await this.plugin.vault.text(path);
+		} catch (error) {
+			// Without the text, a model would make something up.
+			throw new Error(`${errorText(error)} Take it out of your message to ask about something else.`);
+		}
+	}
+
+	/** Says who can look at pictures if the chosen model cannot. */
+	private canSee(selected: { agent: ConfiguredAgent } | { model: ModelInfo; server: ModelServer }): boolean {
+		if ('model' in selected && selected.model.vision !== false) return true;
+		const able = this.models.filter((m) => m.vision && m.chat && !tooLarge(m)).map((m) => m.name);
+		const name = 'agent' in selected ? selected.agent.name : selected.model.name;
+		this.addNotice(`${name} cannot see pictures here. ${able.length ? `Choose ${able.slice(0, 3).join(' or ')} instead.` : 'Choose a model that can, such as qwen2.5vl:3b from Ollama or a cloud model.'}`, true);
+		return false;
+	}
+
+	// Finding notes by meaning
+
+	/** The model that turns text into numbers. Null if there is none, or if Ollama is off and should stay so. */
+	private async embedder(signal: AbortSignal, start: boolean): Promise<Embedder | null> {
+		const server = this.plugin.servers().find((s) => s instanceof OllamaServer);
+		if (!(server instanceof OllamaServer)) return null;
+		if (!(await server.isUp())) {
+			if (!start) return null;
+			this.beginWait('Starting Ollama', true);
+			await startOllama(server.url, () => server.isUp(), signal, findOllama());
+			this.endWait();
+		}
+		const model = searchModel((await server.listModels()).filter((m) => !m.chat).map((m) => m.name));
+		return model ? { model, embed: (texts, stop) => server.embed(model, texts, stop) } : null;
+	}
+
+	/** Reads notes that are new or changed, and shows progress if there are many. */
+	private async updateIndex(embedder: Embedder, signal: AbortSignal): Promise<void> {
+		const { meaning, vault } = this.plugin;
+		let show: ((text: string) => void) | null = null;
+		await meaning.update(vault.notes(), (path) => vault.read(path).catch(() => null), embedder, signal, (done, total) => {
+			if (total < 5) return;
+			const text = done < total ? `Read ${done} of ${total} notes for the index` : `Read ${total} notes for the index`;
+			if (show) show(text);
+			else show = this.addActivity(text);
+		});
+	}
+
+	/** Turns the index on, after asking. Returns what makes it work, or null if the user does not want it. */
+	private async prepareMeaning(signal: AbortSignal): Promise<Embedder | null> {
+		const { settings } = this.plugin;
+		let embedder = await this.embedder(signal, true);
+		if (signal.aborted) return null;
+		if (!settings.byMeaning || !embedder) {
+			const { body, actions, finish } = this.addCard('Find by meaning', '');
+			const notes = this.plugin.vault.notes().length;
+			body.createDiv({
+				cls: 'butler-card-note',
+				text: `Finds notes about a topic even if they use other words. For that, ${embedder ? embedder.model : `the model ${SEARCH_MODEL}`} reads your ${notes} notes once, on this computer. That can take some minutes. Later only changed notes are read.${embedder ? '' : ` Ollama downloads the model first (274 MB).`}`,
+			});
+			const go = await this.answer(actions, [
+				{ text: 'Not now', value: false, cls: '', result: 'Not now', good: false },
+				{ text: embedder ? 'Read my notes' : 'Download and read my notes', value: true, cls: 'mod-cta', result: 'Turned on', good: true },
+			], signal, finish);
+			if (!go) {
+				settings.byMeaning = false;
+				await this.plugin.saveSettings();
+				return null;
+			}
+			if (!embedder) {
+				const server = this.plugin.servers().find((s) => s instanceof OllamaServer) as OllamaServer;
+				const progress = this.addActivity(`Downloading ${SEARCH_MODEL}`);
+				await server.pull(SEARCH_MODEL, signal, (share) => progress(`Downloading ${SEARCH_MODEL}, ${Math.round(share * 100)}%`));
+				progress(`Downloaded ${SEARCH_MODEL}`);
+				embedder = await this.embedder(signal, true);
+				if (!embedder) throw new Error(`Ollama does not list ${SEARCH_MODEL} after the download.`);
+			}
+			settings.byMeaning = true;
+			await this.plugin.saveSettings();
+		}
+		await this.updateIndex(embedder, signal);
+		if (signal.aborted) {
+			this.addNotice('Stopped. Butler goes on from here next time.');
+			return null;
+		}
+		return embedder;
+	}
+
+	/** Called when the setting is turned on. */
+	async startMeaning(): Promise<void> {
+		await this.task(async (signal) => {
+			this.clearStart();
+			if (await this.prepareMeaning(signal)) this.addNotice(`Butler can now find your notes by meaning. Try “Find my notes about …”, or “Find related notes” in the menu.`);
+		});
+	}
+
+	private async withSnippets(hits: Hit[]): Promise<{ path: string; text: string }[]> {
+		return Promise.all(
+			hits.map(async ({ path, at }) => {
+				const part = ((await this.plugin.vault.read(path)) ?? '').slice(at, at + 600);
+				const line = part.split(/\r?\n/).filter((l) => l.trim() && !/^#{1,6} /.test(l)).map((l) => l.replace(/^\s*(?:[-*+]|\d+\.) (?:\[.\] )?/, '')).join(' ') || part;
+				const plain = line.replace(/\s+/g, ' ').trim();
+				return { path, text: plain.length > SNIPPET_CHARS ? `${plain.slice(0, SNIPPET_CHARS)}…` : plain };
+			}),
+		);
+	}
+
+	private async findByMeaning(query: string, signal: AbortSignal, start: boolean): Promise<{ path: string; text: string }[]> {
+		const embedder = await this.embedder(signal, start);
+		if (!embedder) return [];
+		await this.updateIndex(embedder, signal);
+		return this.withSnippets(await this.plugin.meaning.search(query, embedder, signal));
+	}
+
+	private showNotes(intro: string, found: { path: string; text: string }[], request: string): void {
+		const reply = `${intro}\n\n${found.map(({ path, text }) => `- ${path}: ${text}`).join('\n')}`;
+		this.history.push({ role: 'user', content: request }, { role: 'assistant', content: reply });
+		this.showReply(reply);
+		this.finishReply();
+	}
+
+	/** Answers a plain request to find notes at once. False if nothing was found. */
+	private async listNotes(topic: string, request: string, signal: AbortSignal): Promise<boolean> {
+		const found = await this.findByMeaning(topic, signal, true);
+		if (!found.length) return false;
+		this.showNotes(`Your notes closest to “${topic}”, best first:`, found, request);
+		return true;
+	}
+
+	async relatedNotes(): Promise<void> {
+		const open = this.editorNote();
+		if (!open || !/\.md$/i.test(open.path)) {
+			new Notice('Open a note first.');
+			return;
+		}
+		await this.task(async (signal) => {
+			this.clearStart();
+			if (!(await this.prepareMeaning(signal))) return;
+			const found = await this.withSnippets(this.plugin.meaning.related(open.path));
+			if (found.length) this.showNotes(`Notes about similar things as ${open.path}, best first:`, found, `Which notes are related to ${open.path}?`);
+			else this.addNotice(`${baseName(open.path)} has too little text to compare.`);
 		});
 	}
 
@@ -747,7 +987,7 @@ export class ButlerView extends ItemView {
 		});
 	}
 
-	/** Some changes need no model, which is instant and cannot lose a word. False if there is nothing to do or the user rejects it. */
+	/** Some changes need no model, which is instant and cannot lose a word. False if there is nothing to do. */
 	private async doItself(open: OpenNote, drawnTables: boolean, text: string, signal: AbortSignal): Promise<boolean> {
 		const list = open.selection ? wantsList(text) : null;
 		const tables = drawnTables && wantsTables(text);
@@ -755,10 +995,16 @@ export class ButlerView extends ItemView {
 		if (!tables && !list && !groups) return false;
 		this.plugin.log.beginRequest(text);
 		const call = tables ? { name: 'fix_tables', args: {} } : groups ? { name: 'group_by_tag', args: { path: open.path } } : { name: 'replace_selection', args: { new_text: toList(open.selection, list!) } };
-		const { ok } = await this.tools({ ...open, at: open.at ?? 0, drawnTables: tables }, signal).execute(call);
+		const { ok, rejected } = await this.tools({ ...open, at: open.at ?? 0, drawnTables: tables }, signal).execute(call);
+		const asked: ChatMessage = { role: 'user', content: `<context>\nOpen note: ${open.path}\n</context>\n\n${fixTables(text).text}` };
+		if (rejected) {
+			this.history.push(asked, { role: 'assistant', content: AFTER_REJECTION });
+			this.addNotice(signal.aborted ? 'Stopped.' : STOP_MESSAGES.rejected!);
+			return true;
+		}
 		if (!ok) return false;
 		const reply = tables ? `The drawn tables in ${open.path} are proper tables now. I changed only the lines around the words.` : groups ? `The lines of ${open.path} are grouped by tag now. I moved them without changing them.` : `Done. I changed only the marks at the start of the lines in ${open.path}.`;
-		this.history.push({ role: 'user', content: `<context>\nOpen note: ${open.path}\n</context>\n\n${fixTables(text).text}` }, { role: 'assistant', content: reply });
+		this.history.push(asked, { role: 'assistant', content: reply });
 		this.showReply(reply);
 		this.finishReply();
 		return true;
@@ -771,13 +1017,14 @@ export class ButlerView extends ItemView {
 		label: string,
 		open: OpenText | null,
 		signal: AbortSignal,
+		images: string[] = [],
 	): Promise<void> {
 		this.plugin.log.beginRequest(label);
 		const tools = this.tools(open, signal, server.local);
 		const { think, numCtx } = this.plugin.settings;
 		const context = contextFor(server, model, numCtx);
 		const surroundings = await this.plugin.surroundings();
-		this.history.push({ role: 'user', content: await request(context, true, server.local && !/[-:]cloud$/i.test(model.name), model.tools) });
+		this.history.push({ role: 'user', content: await request(context, true, server.local && !/[-:]cloud$/i.test(model.name), model.tools), ...(images.length ? { images } : {}) });
 		const run = () =>
 			runAgent({
 				systemPrompt: systemPrompt(model.tools, surroundings),
@@ -1635,7 +1882,7 @@ class StreamedText {
 function withoutTools(messages: ChatMessage[]): ChatMessage[] {
 	return messages
 		.filter((m) => m.role !== 'tool' && !(m.role === 'assistant' && !m.content.trim()))
-		.map(({ role, content }) => ({ role, content }));
+		.map(({ role, content, images }) => ({ role, content, ...(images ? { images } : {}) }));
 }
 
 function addDiff(parent: HTMLElement, lines: DiffLine[]): void {

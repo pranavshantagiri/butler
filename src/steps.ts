@@ -27,6 +27,7 @@ const CARD_ICONS: Record<string, string> = {
 	Delete: 'trash-2',
 	'Run a command': 'terminal',
 	Project: 'folder-input',
+	'Find by meaning': 'compass',
 };
 
 export const cardIcon = (label: string): string => CARD_ICONS[label] ?? 'shield-question';

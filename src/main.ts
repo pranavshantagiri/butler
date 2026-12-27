@@ -2,6 +2,7 @@ import { moment, normalizePath, Notice, Plugin, WorkspaceLeaf } from 'obsidian';
 import { ChatStore } from './chats';
 import { Surroundings } from './context';
 import { AgentState, agentStates, listPrograms } from './detect';
+import { MeaningIndex } from './meaning';
 import { createServers } from './providers';
 import { ScanCache } from './scan';
 import { ButlerSettings, ButlerSettingTab, DEFAULT_SETTINGS, loadSettings } from './settings';
@@ -17,6 +18,8 @@ export default class ButlerPlugin extends Plugin {
 	vault!: ObsidianVault;
 	log!: ChangeLog;
 	chats!: ChatStore;
+	meaning!: MeaningIndex;
+	private promptCommands: string[] = [];
 	/** Only one request runs at a time, also when two panels are open. */
 	busy = false;
 	/** Which coding agents are installed. */
@@ -32,6 +35,11 @@ export default class ButlerPlugin extends Plugin {
 		this.chats = new ChatStore({
 			read: () => this.readOwnFile('chats.json'),
 			write: (text) => this.writeOwnFile('chats.json', text),
+		});
+		// Read only when it is needed, because it can be large.
+		this.meaning = new MeaningIndex({
+			read: () => this.readOwnFile('meaning.json'),
+			write: (text) => this.writeOwnFile('meaning.json', text),
 		});
 		await Promise.all([this.log.load(), this.chats.load()]);
 
@@ -60,6 +68,13 @@ export default class ButlerPlugin extends Plugin {
 						.setSection('selection')
 						.onClick(() => void this.withPanel((view) => view.focusInput())),
 				);
+				menu.addItem((item) =>
+					item
+						.setTitle('Use a saved prompt')
+						.setIcon('text-cursor-input')
+						.setSection('selection')
+						.onClick(() => void this.withPanel((view) => view.pickPrompt(true))),
+				);
 			}),
 		);
 		this.addCommand({ id: 'fix-tables', name: 'Turn drawn tables into real ones', callback: () => void this.withPanel((view) => view.fixTables()) });
@@ -68,7 +83,25 @@ export default class ButlerPlugin extends Plugin {
 			name: 'Turn a project into notes',
 			callback: () => void this.withPanel((view) => view.pickProject()),
 		});
+		this.addCommand({ id: 'related-notes', name: 'Find related notes', callback: () => void this.withPanel((view) => view.relatedNotes()) });
+		this.addCommand({ id: 'use-prompt', name: 'Use a saved prompt', callback: () => void this.withPanel((view) => view.pickPrompt(true)) });
+		this.registerPrompts();
 		this.addCommand({ id: 'open-terminal', name: 'Open terminal in vault folder', callback: () => void this.openTerminal() });
+	}
+
+	/** Makes a command of each saved prompt, so that it can have a hotkey. */
+	registerPrompts(): void {
+		for (const id of this.promptCommands) this.removeCommand(id);
+		this.promptCommands = [];
+		for (const { id, name, text } of this.settings.prompts) {
+			if (!name || !text.trim()) continue;
+			this.promptCommands.push(`prompt-${id}`);
+			this.addCommand({ id: `prompt-${id}`, name: `Prompt: ${name}`, callback: () => void this.withPanel((view) => view.runPrompt(text)) });
+		}
+	}
+
+	startMeaning(): Promise<void> {
+		return this.withPanel((view) => view.startMeaning());
 	}
 
 	async saveSettings(): Promise<void> {

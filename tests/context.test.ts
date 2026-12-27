@@ -38,6 +38,8 @@ it('points out notes that the message names', () => {
 	expect(namedNotes('what did the meetings say?', paths)).toEqual(['Notes/Meeting notes.md']);
 	expect(namedNotes('my 2026 reading list', paths)).toEqual(['Books/Reading list 2026.md']);
 	expect(namedNotes('change this note', paths)).toEqual([]);
+	expect(namedNotes('you see the lines under the commands', ['Films/The stalker.md', 'to-do and notes.md', 'what is wt.md'])).toEqual([]);
+	expect(namedNotes(`shopping ${'long text '.repeat(40)}`, paths)).toEqual([]);
 	expect(namedNotes('plan', Array.from({ length: 9 }, (_, i) => `${i}/Plan.md`))).toHaveLength(5);
 	expect(buildRequest({ ...base, named: ['Shopping.md'], namedText: 'Milk' })).toContain('<note path="Shopping.md">\nMilk\n</note>');
 	expect(buildRequest({ ...base, named: ['Shopping.md'] })).toContain('not the open one: Shopping.md');

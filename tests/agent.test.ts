@@ -130,7 +130,7 @@ describe('a reply that only promises', () => {
 	});
 
 	it('is told apart from answers, offers and questions', () => {
-		for (const text of [promise, 'I\u2019ll create the sections for you.', 'Very good, sir. I shall read the note first.', 'Let me look:', 'None of the provided functions can be used to add bread. Let me know if you need help!',
+		for (const text of [promise, "The file is empty. Let's proceed to organize the content into a proper table.", "I'm unable to edit or modify notes directly. Please share the text.", 'I\u2019ll create the sections for you.', 'Very good, sir. I shall read the note first.', 'Let me look:', 'None of the provided functions can be used to add bread. Let me know if you need help!',
 			"I cannot determine which books are on this list without access to the note's content. Please provide the note's text.",
 			"I don't have access to the file."]) {
 			expect(onlyPromises(text), text).toBe(true);

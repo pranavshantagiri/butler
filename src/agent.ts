@@ -76,8 +76,9 @@ export function onlyPromises(reply: string): boolean {
 	// Small models also give up at once, though a tool for it is there.
 	if (sentences.length === 1 && /^(?:none of|no|there (?:is|are) no)\b.*\b(?:tools?|functions?)\b/i.test(text)) return true;
 	// They also ask for the text of a note that they could read themselves.
-	if (/\b(?:cannot|can't|unable to|do(?:es)? not have|don't have|without) (?:\w+ ){0,8}?(?:access|see|read|view)\b.*\b(?:notes?|text|content|file)\b/i.test(sentences[0] ?? '')) return true;
+	if (/\b(?:cannot|can't|unable to|do(?:es)? not have|don't have|without) (?:\w+ ){0,8}?(?:access|see|read|view|edit|modify|change)\b.*\b(?:notes?|text|content|file)\b/i.test(sentences[0] ?? '')) return true;
 	const end = sentences.slice(-2);
+	if (end.some((sentence) => /\blet's (?:proceed|start|begin|get started|move on|organi[sz]e|create|make|convert|turn|format|rewrite)\b/i.test(sentence) && !/\bif you\b/i.test(sentence))) return true;
 	return end.some(
 		(sentence) =>
 			/\b(?:I'll|I will|I shall|I'm going to|I am going to|let me)\s+(?!not\b|never\b|know\b|be (?:happy|glad|able|here)\b|need\b|wait\b)/i.test(sentence) &&

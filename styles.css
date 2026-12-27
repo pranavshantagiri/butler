@@ -431,6 +431,7 @@
 
 .butler-card-head {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: var(--size-4-2);
 	padding: var(--size-4-2) var(--size-4-3);
@@ -445,7 +446,7 @@
 }
 
 .butler-card-heading {
-	flex: 1;
+	flex: 1 1 9em;
 	min-width: 0;
 	font-size: var(--font-ui-small);
 	line-height: 1.4;

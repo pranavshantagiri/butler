@@ -10,6 +10,7 @@ import { parseReply, Part } from './format';
 import { findLinks, Lookup, Target, wholeTarget } from './links';
 import type ButlerPlugin from './main';
 import { isTextFile } from './paths';
+import { toList, wantsGroups, wantsList } from './lists';
 import { findOllama, installedModels, startOllama } from './local';
 import { OllamaServer } from './ollama';
 import { AGENT_PRESETS, bestLocal, contextFor, firstModel, installText, tooLarge, withLocalModels } from './providers';
@@ -17,7 +18,8 @@ import { isOurNote, listEligibleFiles, rememberNote, scanProject } from './scan'
 import { ConfiguredAgent, enabledAgents, Selection } from './settings';
 import { cardIcon, fileSize, shortCount, toStep } from './steps';
 import { compareSnapshots, Snapshot, takeSnapshot } from './snapshot';
-import { Project, Proposal, Tools } from './tools';
+import { fixTables, wantsTables } from './tables';
+import { OpenText, Project, Proposal, Tools } from './tools';
 import { ChatMessage, ChatRequest, errorText, ModelInfo, ModelServer, ServerOfflineError, ToolsUnsupportedError, Usage } from './types';
 import { UndoPreview } from './undo';
 
@@ -281,10 +283,19 @@ export class ButlerView extends ItemView {
 				this.inputEl.focus();
 			});
 		}
+		if (open) void this.offerTables(start, start.lastElementChild as HTMLElement, open);
 		const recent = this.plugin.chats.list().filter((chat) => chat.id !== this.chatId).slice(0, MAX_RECENT);
 		if (!recent.length) return;
 		start.createDiv({ cls: 'butler-start-heading', text: 'Earlier chats' });
 		for (const chat of recent) this.startRow(start, 'message-square', chatTitle(chat), moment(chat.updated).fromNow(), () => this.openChat(chat));
+	}
+
+	/** Adds an idea that only makes sense for notes with tables drawn with lines. */
+	private async offerTables(start: HTMLElement, after: HTMLElement, open: OpenNote): Promise<void> {
+		const { tables } = fixTables(open.selection || ((await this.plugin.vault.read(open.path)) ?? ''));
+		if (!tables || !start.isConnected) return;
+		this.startRow(start, 'table', `Turn ${tables === 1 ? 'the drawn table' : `${tables} drawn tables`} into real ones`, 'Done by Butler itself, at once', () => void this.fixTables());
+		after.after(start.lastElementChild!);
 	}
 
 	private startRow(parent: HTMLElement, icon: string, text: string, note: string, action: () => void): void {
@@ -301,6 +312,7 @@ export class ButlerView extends ItemView {
 		const add = (title: string, icon: string, action: () => void) => menu.addItem((item) => item.setTitle(title).setIcon(icon).onClick(action));
 		add('Earlier chats', 'history', () => this.pickChat());
 		menu.addSeparator();
+		add('Turn drawn tables into real ones', 'table', () => void this.fixTables());
 		add('Turn a project into notes', 'folder-input', () => this.pickProject());
 		add('Open terminal in vault folder', 'square-terminal', () => void this.plugin.openTerminal());
 		menu.addSeparator();
@@ -318,13 +330,18 @@ export class ButlerView extends ItemView {
 
 	/** The note in the main area, with the text selected in it. Null when it should not be sent. */
 	private openNote(): OpenNote | null {
-		if (!this.plugin.settings.sendOpenNote) return null;
+		const open = this.plugin.settings.sendOpenNote ? this.editorNote() : null;
+		return open && open.path !== this.leftOut ? open : null;
+	}
+
+	private editorNote(): OpenNote | null {
 		const { workspace } = this.app;
 		const view = workspace.getMostRecentLeaf(workspace.rootSplit)?.view;
 		const file = view instanceof FileView ? view.file : null;
-		if (!file || !isTextFile(file.path) || file.path === this.leftOut) return null;
-		const selection = view instanceof MarkdownView && view.getMode() === 'source' ? view.editor.getSelection() : '';
-		return { path: file.path, selection: selection.trim() ? selection : '' };
+		if (!file || !isTextFile(file.path)) return null;
+		const editor = view instanceof MarkdownView && view.getMode() === 'source' ? view.editor : null;
+		const selection = editor?.getSelection() ?? '';
+		return { path: file.path, selection: selection.trim() ? selection : '', at: editor ? editor.posToOffset(editor.getCursor('from')) : 0 };
 	}
 
 	/** Shows what goes along with the next message. */
@@ -631,6 +648,8 @@ export class ButlerView extends ItemView {
 		}
 		const open = this.openNote();
 		const added = this.added;
+		let drawnTables = open !== null && fixTables(open.selection || ((await this.plugin.vault.read(open.path)) ?? '')).tables > 0;
+		if (this.plugin.busy) return;
 		const label = [...(open ? [open.selection ? `${baseName(open.path)} (selected text)` : baseName(open.path)] : []), ...added.map(baseName)].join(', ');
 		this.inputEl.value = '';
 		this.fitInput();
@@ -663,17 +682,24 @@ export class ButlerView extends ItemView {
 					return content === null ? { path } : { path, text: content };
 				}),
 			);
-			const others = local && canRead ? this.plugin.vault.textFiles().map(({ path }) => path) : [];
+			// With text selected, that text is what the message is about.
+			const others = local && canRead && !open?.selection ? this.plugin.vault.textFiles().map(({ path }) => path) : [];
 			const named = namedNotes(text, others.filter((path) => path !== open?.path && !added.includes(path)));
 			const only = named.length === 1 ? await this.plugin.vault.read(named[0]!) : null;
+			// The message is about that note, so there is no need to say that the open one was not read.
+			if (named.length) this.unread = '';
 			const namedText = only !== null && only.length <= NAMED_NOTE_CHARS ? only : undefined;
-			return buildRequest({ text, today: this.plugin.today(), open: full, sameSelection, sameText, notes, named, namedText, undone, maxChars: addedChars(context) });
+			return buildRequest({ text, today: this.plugin.today(), open: full, sameSelection, sameText, notes, named, namedText, undone, maxChars: addedChars(context), tools: withText && canRead, drawnTables: withText && canRead && drawnTables });
 		};
 		await this.task(async (signal) => {
+			if (open && (await this.doItself(open, drawnTables, text, signal))) return;
+			// Rejected, so something else was meant.
+			if (wantsTables(text)) drawnTables = false;
+			if (signal.aborted) return;
 			if ('agent' in selected) await this.runCodingAgent(selected.agent, request, text, signal);
 			else {
 				const ready = await this.wake(selected, signal);
-				if (ready) await this.runModel(ready, request, text, signal);
+				if (ready) await this.runModel(ready, request, text, open && { ...open, at: open.at ?? 0, drawnTables }, signal);
 			}
 		});
 		this.addReplyActions(this.lastReply, this.usage);
@@ -693,21 +719,61 @@ export class ButlerView extends ItemView {
 		throw new Error(`Ollama is running, but it does not list ${model.name}.`);
 	}
 
-	private async runModel(
-		{ model, server }: { model: ModelInfo; server: ModelServer },
-		request: MakeRequest,
-		label: string,
-		signal: AbortSignal,
-	): Promise<void> {
-		this.plugin.log.beginRequest(label);
-		const tools = new Tools({
+	private tools(open: OpenText | null, signal: AbortSignal, local = false): Tools {
+		return new Tools({
 			vault: this.plugin.vault,
 			log: this.plugin.log,
 			projects: () => this.plugin.projects(),
 			autoApplyNew: () => this.plugin.settings.autoApplyNew,
+			open,
+			local,
 			approve: (proposal) => this.askProposal(proposal, signal),
 			onActivity: (message) => this.addActivity(message),
 		});
+	}
+
+	/** Needs no model, because Butler can do this itself. */
+	async fixTables(): Promise<void> {
+		const open = this.editorNote();
+		if (!open) {
+			new Notice('Open a note first.');
+			return;
+		}
+		await this.task(async (signal) => {
+			this.clearStart();
+			this.plugin.log.beginRequest('Turn drawn tables into real ones');
+			const { ok, rejected, text } = await this.tools({ ...open, at: open.at ?? 0, drawnTables: true }, signal).execute({ name: 'fix_tables', args: {} });
+			if (!ok && !rejected) this.addNotice(text.replace(/^Error: /, ''));
+		});
+	}
+
+	/** Some changes need no model, which is instant and cannot lose a word. False if there is nothing to do or the user rejects it. */
+	private async doItself(open: OpenNote, drawnTables: boolean, text: string, signal: AbortSignal): Promise<boolean> {
+		const list = open.selection ? wantsList(text) : null;
+		const tables = drawnTables && wantsTables(text);
+		const groups = !open.selection && wantsGroups(text);
+		if (!tables && !list && !groups) return false;
+		this.plugin.log.beginRequest(text);
+		const call = tables ? { name: 'fix_tables', args: {} } : groups ? { name: 'group_by_tag', args: { path: open.path } } : { name: 'replace_selection', args: { new_text: toList(open.selection, list!) } };
+		const { ok } = await this.tools({ ...open, at: open.at ?? 0, drawnTables: tables }, signal).execute(call);
+		if (!ok) return false;
+		const reply = tables ? `The drawn tables in ${open.path} are proper tables now. I changed only the lines around the words.` : groups ? `The lines of ${open.path} are grouped by tag now. I moved them without changing them.` : `Done. I changed only the marks at the start of the lines in ${open.path}.`;
+		this.history.push({ role: 'user', content: `<context>\nOpen note: ${open.path}\n</context>\n\n${fixTables(text).text}` }, { role: 'assistant', content: reply });
+		this.showReply(reply);
+		this.finishReply();
+		return true;
+	}
+
+
+	private async runModel(
+		{ model, server }: { model: ModelInfo; server: ModelServer },
+		request: MakeRequest,
+		label: string,
+		open: OpenText | null,
+		signal: AbortSignal,
+	): Promise<void> {
+		this.plugin.log.beginRequest(label);
+		const tools = this.tools(open, signal, server.local);
 		const { think, numCtx } = this.plugin.settings;
 		const context = contextFor(server, model, numCtx);
 		const surroundings = await this.plugin.surroundings();
@@ -720,7 +786,7 @@ export class ButlerView extends ItemView {
 				context,
 				signal,
 				chat: async (messages, maxTokens, onText) => {
-					this.beginWait(`${model.name} is working`);
+					this.beginWait(`${model.name} is working`, server.local);
 					const started = Date.now();
 					const options: ChatRequest = {
 						model,
@@ -1493,7 +1559,7 @@ export class ButlerView extends ItemView {
 	}
 
 	/** Shows a sign of life, and says so when an answer takes unusually long. */
-	private beginWait(what: string): void {
+	private beginWait(what: string, local = false): void {
 		this.endWait();
 		this.waitEl = this.addMessage('activity');
 		this.waitEl.addClass('butler-wait');
@@ -1505,7 +1571,7 @@ export class ButlerView extends ItemView {
 		this.waitTimer = window.setInterval(() => {
 			const waited = Date.now() - started;
 			if (waited < 3000) return;
-			const long = waited > PATIENCE_MS ? '. It may be loading, writing a long change, or out of quota' : '';
+			const long = waited > PATIENCE_MS ? (local ? '. Long text takes a while on this computer' : '. It may be writing a long change, or out of quota') : '';
 			text.setText(`${what}, ${Math.round(waited / 1000)} s${long}`);
 		}, 1000);
 	}

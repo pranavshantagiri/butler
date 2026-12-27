@@ -62,6 +62,7 @@ export default class ButlerPlugin extends Plugin {
 				);
 			}),
 		);
+		this.addCommand({ id: 'fix-tables', name: 'Turn drawn tables into real ones', callback: () => void this.withPanel((view) => view.fixTables()) });
 		this.addCommand({
 			id: 'project-to-notes',
 			name: 'Turn a project into notes',

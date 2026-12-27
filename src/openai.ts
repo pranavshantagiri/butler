@@ -184,7 +184,9 @@ export class OpenAiServer implements ModelServer {
 		const sendThinking = message.thinking && (this.local || this.id === 'deepseek');
 		return {
 			role: message.role,
-			content: message.content,
+			content: message.images?.length
+				? [{ type: 'text', text: message.content }, ...message.images.map((data) => ({ type: 'image_url', image_url: { url: `data:image/jpeg;base64,${data}` } }))]
+				: message.content,
 			...(sendThinking ? { reasoning_content: message.thinking } : {}),
 			...(message.toolCalls?.length
 				? {

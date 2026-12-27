@@ -8,6 +8,8 @@ const SHORTENED_RESULT_CHARS = 200;
 const MIN_REPLY_TOKENS = 256;
 const OLD_RESULT_CHARS = 600;
 const OLD_ARGUMENT_CHARS = 300;
+/** A picture takes about as much room as this much text. */
+const IMAGE_CHARS = 5000;
 
 export interface ToolOutcome {
 	ok: boolean;
@@ -38,7 +40,7 @@ export interface AgentOptions {
 }
 
 /** Said for the model, which would cost another request and sometimes claims that it was done. */
-const AFTER_REJECTION = 'You rejected this change, so I left everything as it was.';
+export const AFTER_REJECTION = 'You rejected this change, so I left everything as it was.';
 
 const DO_IT_NOW = '\n\n(If this asks for a change, make it now by calling a tool. Do not only say that you will. If you need the text of a note, call read_note.)';
 
@@ -48,7 +50,13 @@ const DO_IT_NOW = '\n\n(If this asks for a change, make it now by calling a tool
  */
 export function forgetOldFiles(history: ChatMessage[]): ChatMessage[] {
 	const latest = history.map((m) => m.role).lastIndexOf('user');
-	return history.map((message, i) => {
+	const latestImages = history.map((m) => Boolean(m.images?.length)).lastIndexOf(true);
+	return history.map((original, i) => {
+		let message = original;
+		if (message.images && i !== latestImages) {
+			const { images: _images, ...rest } = message;
+			message = rest;
+		}
 		if (i >= latest) return message;
 		if (message.role === 'tool' && message.content.length > OLD_RESULT_CHARS) {
 			return { ...message, content: `${message.content.slice(0, OLD_RESULT_CHARS)}\n[The rest is left out. Read it again if you need it.]` };
@@ -203,7 +211,7 @@ export function estimateTokens(text: string): number {
 }
 
 function messageTokens(message: ChatMessage): number {
-	let chars = message.content.length;
+	let chars = message.content.length + (message.images?.length ?? 0) * IMAGE_CHARS;
 	if (message.raw) chars = Math.max(chars, JSON.stringify(message.raw.content).length);
 	else {
 		chars += message.thinking?.length ?? 0;

@@ -49,6 +49,7 @@ export class AnthropicServer implements ModelServer {
 			chat: true,
 			tools: true,
 			thinking: true,
+			vision: true,
 			...(m.max_input_tokens ? { contextLength: m.max_input_tokens } : {}),
 			...(m.max_tokens ? { maxOutput: m.max_tokens } : {}),
 		}));
@@ -171,7 +172,8 @@ export class AnthropicServer implements ModelServer {
 			return [{ type: 'tool_result', tool_use_id: message.toolCallId ?? '', content: message.content }];
 		}
 		if (message.raw?.serverId === this.id) return message.raw.content as Block[];
-		const blocks: Block[] = message.content.trim() ? [{ type: 'text', text: message.content }] : [];
+		const blocks: Block[] = (message.images ?? []).map((data) => ({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data } }));
+		if (message.content.trim()) blocks.push({ type: 'text', text: message.content });
 		for (const call of message.toolCalls ?? []) {
 			blocks.push({ type: 'tool_use', id: call.id ?? '', name: call.name, input: call.args ?? {} });
 		}

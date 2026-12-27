@@ -13,6 +13,8 @@ export interface ToolCall {
 export interface ChatMessage {
 	role: 'system' | 'user' | 'assistant' | 'tool';
 	content: string;
+	/** JPEG pictures as base64. */
+	images?: string[];
 	thinking?: string;
 	toolCalls?: ToolCall[];
 	toolName?: string;
@@ -41,6 +43,8 @@ export interface ModelInfo {
 	chat: boolean;
 	tools: boolean;
 	thinking: boolean;
+	/** Whether it can see pictures. Missing if its server does not tell. */
+	vision?: boolean;
 	/** It thinks before every reply, and asking it not to only mixes the two. */
 	alwaysThinks?: boolean;
 	/** Installed, but its server is off. */

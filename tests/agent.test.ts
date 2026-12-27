@@ -198,3 +198,14 @@ describe('trimHistory', () => {
 		expect(out.reduce((n, m) => n + m.content.length / 4, 0)).toBeLessThan(700);
 	});
 });
+
+it('sends only the latest pictures again', () => {
+	const sent = forgetOldFiles([
+		{ role: 'user', content: 'a', images: ['1'] },
+		{ role: 'assistant', content: 'b' },
+		{ role: 'user', content: 'c', images: ['2'] },
+		{ role: 'assistant', content: 'd' },
+		{ role: 'user', content: 'e' },
+	]);
+	expect(sent.map((m) => m.images)).toEqual([undefined, undefined, ['2'], undefined, undefined]);
+});

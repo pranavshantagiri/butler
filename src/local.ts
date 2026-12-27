@@ -69,6 +69,7 @@ async function describe(folder: string, manifestFile: string, name: string): Pro
 		// Newer models name a built-in parser and have no template of their own.
 		tools: /\.Tools\b/.test(template) || Boolean(config.parser),
 		thinking: false,
+		vision: manifest.layers.some((layer) => layer.mediaType.endsWith('.projector')),
 		size,
 		asleep: true,
 	};

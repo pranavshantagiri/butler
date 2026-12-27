@@ -73,6 +73,27 @@ export class OllamaServer implements ModelServer {
 		}
 	}
 
+	/** Turns texts into numbers that are close when the texts are about the same thing. */
+	async embed(model: string, input: string[], signal: AbortSignal): Promise<number[][]> {
+		const reply = (await requestJson(`${this.url}/api/embed`, { body: { model, input, truncate: true, keep_alive: '10m' }, signal })) as { embeddings?: number[][] };
+		if (reply.embeddings?.length !== input.length) throw new Error(`${model} did not answer as expected.`);
+		return reply.embeddings;
+	}
+
+	/** Downloads a model, and tells how much of it is there. */
+	async pull(model: string, signal: AbortSignal, onProgress: (share: number) => void): Promise<void> {
+		await requestLines(`${this.url}/api/pull`, {
+			body: { model, stream: true },
+			signal,
+			onLine: (line) => {
+				const chunk = JSON.parse(line) as { total?: number; completed?: number };
+				const error = errorFromPayload(chunk);
+				if (error) throw new Error(error);
+				if (chunk.total && chunk.total > 1e6) onProgress((chunk.completed ?? 0) / chunk.total);
+			},
+		});
+	}
+
 	private async describe(name: string, size?: number): Promise<ModelInfo> {
 		const info: ModelInfo = { serverId: this.id, name, chat: true, tools: false, thinking: false, size };
 		try {
@@ -85,6 +106,7 @@ export class OllamaServer implements ModelServer {
 				info.chat = capabilities.includes('completion');
 				info.tools = capabilities.includes('tools');
 				info.thinking = capabilities.includes('thinking');
+				info.vision = capabilities.includes('vision');
 				// Its template opens the reasoning without looking at the switch for it.
 				if (info.thinking && show.template?.includes('<think>') && !/\.Think\b/.test(show.template)) info.alwaysThinks = true;
 			}
@@ -173,6 +195,7 @@ function toOllamaMessage(message: ChatMessage): object {
 	return {
 		role: message.role,
 		content: message.content,
+		...(message.images?.length ? { images: message.images } : {}),
 		...(message.thinking ? { thinking: message.thinking } : {}),
 		...(message.toolCalls?.length
 			? {

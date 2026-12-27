@@ -247,3 +247,15 @@ describe('Anthropic', () => {
 		await expect(server.chat(request())).rejects.toThrow('Overloaded');
 	});
 });
+
+it('sends pictures the way each server wants them', async () => {
+	const messages = [{ role: 'user' as const, content: 'what is this?', images: ['QUJD'] }];
+	const url = await serve((_path, res) => res.end('{"error":"stop"}\n'));
+	for (const s of [new OllamaServer(url), new OpenAiServer('openai', 'OpenAI', url), new AnthropicServer('k', url)]) {
+		await s.chat(request({ messages })).catch(() => undefined);
+	}
+	const sent = bodies.map((b) => (b.messages as object[])[0]);
+	expect(sent[0]).toMatchObject({ content: 'what is this?', images: ['QUJD'] });
+	expect(sent[1]).toMatchObject({ content: [{ type: 'text' }, { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,QUJD' } }] });
+	expect(sent[2]).toMatchObject({ content: [{ type: 'image', source: { media_type: 'image/jpeg', data: 'QUJD' } }, { type: 'text' }] });
+});

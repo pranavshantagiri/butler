@@ -35,9 +35,9 @@ export function chatTitle(chat: Chat): string {
 	return line.length > MAX_TITLE_CHARS ? `${line.slice(0, MAX_TITLE_CHARS)}…` : line;
 }
 
-/** Leaves out thinking and long tool results. The model can read a note again if it needs to. */
+/** Leaves out thinking, pictures and long tool results. The model can read a note again if it needs to. */
 function compact(history: ChatMessage[]): ChatMessage[] {
-	return history.map(({ thinking: _thinking, raw: _raw, ...message }) =>
+	return history.map(({ thinking: _thinking, raw: _raw, images: _images, ...message }) =>
 		message.role === 'tool' && message.content.length > MAX_SAVED_RESULT_CHARS
 			? { ...message, content: `${message.content.slice(0, MAX_SAVED_RESULT_CHARS)}\n[shortened, read it again if needed]` }
 			: message,

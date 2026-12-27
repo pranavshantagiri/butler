@@ -197,3 +197,54 @@ describe('changing', () => {
 		expect(cards).toHaveLength(2);
 	});
 });
+
+describe('the open note', () => {
+	const open = (path: string, selection: string, at: number, drawnTables = false) =>
+		new Tools({ vault, log, projects: () => [], autoApplyNew: () => false, approve: async () => true, onActivity: () => undefined, open: { path, selection, at, drawnTables } });
+	const names = (t: Tools) => t.schemas().map((s) => s.function.name);
+	const read = (p: string) => fs.readFileSync(path.join(root, p), 'utf8');
+
+	it('replaces exactly the selected text, even if it appears twice or has Windows line breaks', async () => {
+		fs.writeFileSync(path.join(root, 'twice.md'), 'x\nsame\ny\nsame\nz');
+		await open('twice.md', 'same\n', 9).execute({ name: 'replace_selection', args: { new_text: 'new' } });
+		expect(read('twice.md')).toBe('x\nsame\ny\nnew\nz');
+		await open('win.md', 'b\nc', 2).execute({ name: 'replace_selection', args: { new_text: '1\n2\n3' } });
+		expect(read('win.md')).toBe('a\r\n1\r\n2\r\n3\r\n');
+		expect(await open('win.md', 'gone', 0).execute({ name: 'replace_selection', args: { new_text: 'x' } })).toMatchObject({ ok: false });
+		expect((await open('twice.md', 'new', 9).execute({ name: 'replace_selection', args: { new_text: 'new  ' } })).text).toContain('nothing would change');
+	});
+
+	it('takes an edit of the selected text as one of the selection, whatever path the model gives', async () => {
+		fs.writeFileSync(path.join(root, 'sel.md'), 'a\nsite \nposts\nz');
+		const args = { path: '2026-12-27.md', old_text: '<selection>\nsite\nposts\n</selection>', new_text: '- [ ] site\n- [ ] posts' };
+		await open('sel.md', 'site \nposts', 2).execute({ name: 'edit_note', args });
+		expect(read('sel.md')).toBe('a\n- [ ] site\n- [ ] posts\nz');
+	});
+
+	it('turns drawn tables into real ones, only in the selection if there is one', async () => {
+		const table = '┌───┬───┐\n│ a │ b │\n├───┼───┤\n│ 1 │ 2 │\n└───┴───┘';
+		const real = '| a | b |\n| --- | --- |\n| 1 | 2 |';
+		fs.writeFileSync(path.join(root, 'cmd.md'), `${table}\n\n${table}`);
+		await open('cmd.md', table, table.length + 2, true).execute({ name: 'fix_tables', args: {} });
+		expect(read('cmd.md')).toBe(`${table}\n\n${real}`);
+		await open('cmd.md', '', 0, true).execute({ name: 'fix_tables', args: {} });
+		expect(read('cmd.md')).toBe(`${real}\n\n${real}`);
+		expect((await open('cmd.md', '', 0, true).execute({ name: 'fix_tables', args: {} })).text).toContain('no tables');
+	});
+
+	it('accepts old text without the spaces at the ends of lines, if it is clear which lines are meant', async () => {
+		fs.writeFileSync(path.join(root, 'sp.md'), 'a\nsite \nposts  \nz\n');
+		expect((await run('edit_note', { path: 'sp.md', old_text: 'site\nposts\n', new_text: '- site\n- posts' })).ok).toBe(true);
+		expect(read('sp.md')).toBe('a\n- site\n- posts  \nz\n');
+		fs.writeFileSync(path.join(root, 'sp.md'), 'x \ny\nx \ny\n');
+		expect((await run('edit_note', { path: 'sp.md', old_text: 'x\ny', new_text: 'q' })).ok).toBe(false);
+	});
+
+	it('offers these tools only when they apply', () => {
+		expect(names(tools)).not.toContain('replace_selection');
+		expect(names(open('a.md', '', 0))).not.toContain('fix_tables');
+		expect(names(open('a.md', 'x', 0))).toContain('replace_selection');
+		expect(names(open('a.md', 'x', 0, true))[0]).toBe('fix_tables');
+		expect(names(open('a.md', 'x', 0, true))).not.toContain('replace_selection');
+	});
+});

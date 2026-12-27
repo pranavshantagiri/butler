@@ -2,6 +2,7 @@ import { ToolOutcome } from './agent';
 import { diffLines, DiffLine } from './diff';
 import { groupByTag } from './group';
 import { checkInsideRoot, cleanVaultPath, extensionOf, isTextFile, listProjectFolder, readProjectText } from './paths';
+import { fixTables } from './tables';
 import { errorText, ToolCall, ToolSchema } from './types';
 import { Change, ChangeLog, UndoFiles } from './undo';
 
@@ -95,6 +96,22 @@ const VAULT_TOOLS: ToolSchema[] = [
 	schema('delete', 'Move one text file to the trash.', { path: text('Path of the file.') }),
 ];
 
+/** Offered only when they apply, so that other requests stay short. They need no path and no old text. */
+const REPLACE_SELECTION = schema('replace_selection', 'Replace the text the user selected. Use this to edit, rewrite or format it.', {
+	new_text: text('Only the text to put in its place. Write each task as "- [ ] task".'),
+});
+const FIX_TABLES = schema('fix_tables', 'Turn the tables drawn with lines in the open note into proper tables. Nothing is lost.', {});
+
+/** The note the user is looking at. */
+export interface OpenText {
+	path: string;
+	selection: string;
+	/** Where the selection starts, counted with plain line breaks. */
+	at: number;
+	/** It holds tables drawn with lines. */
+	drawnTables: boolean;
+}
+
 function projectTools(projects: Project[]): ToolSchema[] {
 	const names = `Project name. One of: ${projects.map((p) => p.name).join(', ')}.`;
 	return [
@@ -120,6 +137,9 @@ interface ToolOptions {
 	log: ChangeLog;
 	projects(): Project[];
 	autoApplyNew(): boolean;
+	open?: OpenText | null;
+	/** A model on this computer, which is easily confused by tools it does not need. */
+	local?: boolean;
 	/** Shows a card and waits. False means rejected. */
 	approve(proposal: Proposal): Promise<boolean>;
 	/** Says in a few words what the assistant is doing. */
@@ -134,7 +154,14 @@ export class Tools {
 
 	schemas(): ToolSchema[] {
 		const projects = this.options.projects();
-		return projects.length ? [...VAULT_TOOLS, ...projectTools(projects)] : VAULT_TOOLS;
+		const { open, local } = this.options;
+		const others = local && open?.selection ? VAULT_TOOLS.filter(({ function: { name } }) => name !== 'edit_note' && name !== 'rewrite_note') : VAULT_TOOLS;
+		return [
+			// Never both, or models type the whole table again, which takes minutes and loses words.
+			...(open?.drawnTables ? [FIX_TABLES] : open?.selection ? [REPLACE_SELECTION] : []),
+			...others,
+			...(projects.length ? projectTools(projects) : []),
+		];
 	}
 
 	async execute(call: ToolCall): Promise<ToolOutcome> {
@@ -169,7 +196,8 @@ export class Tools {
 			case 'read_note': {
 				const path = await this.existingFile(string('path'));
 				onActivity(`Read ${path}`);
-				return page((await vault.read(path)) ?? '', offset);
+				const content = (await vault.read(path)) ?? '';
+				return page(this.simplified(path) ? fixTables(content).text : content, offset);
 			}
 			case 'list_project': {
 				const project = this.project(string('project'));
@@ -187,11 +215,17 @@ export class Tools {
 			case 'create_note':
 				return this.submit(await this.proposeNote(string('path'), string('content')));
 			case 'edit_note':
+				// Whatever path a model gives, this text can only be the selection.
+				if (this.meansSelection(string('old_text'))) return this.submit(await this.proposeSelection(string('new_text')));
 				return this.submit(await this.proposeEdit(string('path'), string('old_text'), string('new_text')));
 			case 'add_to_note':
 				return this.submit(await this.proposeAddition(string('path'), string('text')));
 			case 'rewrite_note':
 				return this.submit(await this.proposeRewrite(string('path'), string('content')));
+			case 'replace_selection':
+				return this.submit(await this.proposeSelection(string('new_text')));
+			case 'fix_tables':
+				return this.submit(await this.proposeTables());
 			case 'group_by_tag':
 				return this.submit(await this.proposeGroups(string('path')));
 			case 'move':
@@ -201,6 +235,18 @@ export class Tools {
 			default:
 				throw new Error(`"${call.name}" is not available.`);
 		}
+	}
+
+	/** Drawn lines cost thousands of tokens, so the model sees the tables without them. */
+	private simplified(path: string): boolean {
+		const { open } = this.options;
+		return Boolean(open?.drawnTables) && open?.path === path;
+	}
+
+	private meansSelection(oldText: string): boolean {
+		const { open } = this.options;
+		const words = (text: string) => text.replace(/<\/?selection>/g, '').split(/\s+/).filter(Boolean).join(' ');
+		return Boolean(open?.selection) && words(oldText) === words(open!.selection);
 	}
 
 	private async submit(proposal: Proposal): Promise<string> {
@@ -357,13 +403,59 @@ export class Tools {
 			oldText = oldText.replace(/\r?\n/g, '\r\n');
 			newText = newText.replace(/\r?\n/g, '\r\n');
 		}
+		if (!before.includes(oldText)) oldText = ignoringLineEnds(before, oldText) ?? oldText;
 		const at = before.indexOf(oldText);
+		if (at < 0 && this.simplified(path)) throw new Error('The drawn tables in this note were shown to you simplified. Call fix_tables first, then edit.');
 		if (at < 0) throw new Error(`old_text was not found in "${path}". Read the note and copy the text exactly.`);
 		if (before.indexOf(oldText, at + 1) >= 0) {
 			throw new Error('old_text appears more than once. Include more of the text around it.');
 		}
 		if (oldText === newText) throw new Error('new_text is the same as old_text, so nothing would change.');
 		return this.proposeReplace(path, before, before.slice(0, at) + newText + before.slice(at + oldText.length));
+	}
+
+	/** Finds the selected text again, because the note may have changed since. */
+	private async selected(): Promise<{ path: string; before: string; start: number; end: number }> {
+		const { open } = this.options;
+		if (!open?.selection) throw new Error('No text is selected.');
+		const path = await this.existingFile(open.path);
+		const before = (await this.options.vault.read(path)) ?? '';
+		const windows = before.includes('\r\n');
+		const wanted = windows ? open.selection.replace(/\r?\n/g, '\r\n') : open.selection;
+		const at = windows ? before.replace(/\r\n/g, '\n').slice(0, open.at).replace(/\n/g, '\r\n').length : open.at;
+		if (before.startsWith(wanted, at)) return { path, before, start: at, end: at + wanted.length };
+		const start = before.indexOf(wanted);
+		if (start < 0 || before.indexOf(wanted, start + 1) >= 0) throw new Error('The note changed since the text was selected. Ask the user to select it again.');
+		return { path, before, start, end: start + wanted.length };
+	}
+
+	private async proposeSelection(newText: string): Promise<Proposal> {
+		const { path, before, start, end } = await this.selected();
+		const old = before.slice(start, end);
+		newText = newText.replace(/^\s*<selection>|<\/selection>\s*$/g, '');
+		// Models drop the line breaks around the text, which would join it to its neighbours.
+		let text = /^\s*/.exec(old)![0] + newText.trim() + /\s*$/.exec(old)![0];
+		if (before.includes('\r\n')) text = text.replace(/\r?\n/g, '\r\n');
+		const visible = (value: string) => value.split(/\r?\n/).map((line) => line.trimEnd()).join('\n').trim();
+		if (visible(text) === visible(old)) {
+			throw new Error('new_text is the same as the selected text, so nothing would change. Write it the way the user asked. A checklist has "- [ ] " before every line, a list has "- ".');
+		}
+		return this.proposeReplace(path, before, before.slice(0, start) + text + before.slice(end));
+	}
+
+	private async proposeTables(): Promise<Proposal> {
+		const { open, vault } = this.options;
+		if (!open) throw new Error('No note is open.');
+		// With text selected, only the tables in it are meant.
+		const inSelection = open.selection && fixTables(open.selection).tables > 0;
+		const path = await this.existingFile(open.path);
+		const whole = (await vault.read(path)) ?? '';
+		const { before, start, end } = inSelection ? await this.selected() : { before: whole, start: 0, end: whole.length };
+		const { text, tables } = fixTables(before.slice(start, end));
+		if (!tables) throw new Error('There are no tables drawn with lines in this note.');
+		const proposal = this.proposeReplace(path, before, before.slice(0, start) + text + before.slice(end));
+		proposal.note = `Turns ${tables} drawn ${tables === 1 ? 'table' : 'tables'} into ${tables === 1 ? 'a real one' : 'real ones'}. The words stay the same.`;
+		return proposal;
 	}
 
 	private async proposeAddition(input: string, added: string): Promise<Proposal> {
@@ -481,6 +573,16 @@ export class Tools {
 			},
 		};
 	}
+}
+
+/** Finds whole lines that differ only in the spaces at their ends, which models leave out. */
+function ignoringLineEnds(note: string, wanted: string): string | null {
+	const lines = note.split('\n');
+	const parts = wanted.replace(/^(?:[ \t]*\r?\n)+|\s+$/g, '').split('\n').map((line) => line.trimEnd());
+	if (!parts.some(Boolean)) return null;
+	const found = lines.flatMap((_, i) => (parts.every((part, k) => lines[i + k]?.trimEnd() === part) ? [i] : []));
+	// Taken without the end of the last line, so its line break stays.
+	return found.length === 1 ? lines.slice(found[0], found[0]! + parts.length).join('\n').trimEnd() : null;
 }
 
 const LIST_MARK = /^([-*+] (?:\[.\] )?)/;

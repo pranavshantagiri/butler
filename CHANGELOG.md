@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.0
+
+- **Find notes by meaning.** “Find my notes about getting more rest” finds your note about sleep, even if it uses other words. “Find related notes” in the menu lists notes like the open one. A small Ollama model on your computer reads your notes for this. It is off until you agree, and Butler can download the model for you.
+- **PDFs.** Open a PDF or add it with @, then ask about it. Scanned PDFs without text cannot be read, and Butler says so.
+- **Pictures.** Paste, drop or add them with @ for models that can see. The list of models shows which Ollama models can.
+- **Saved prompts.** Type / in an empty message box to pick one. Eight are included, and you can change them or add your own in the settings. Each is also a command, so it can have a hotkey, and they are in the right-click menu of selected text.
+- You can drag notes, PDFs and pictures from the file explorer into the message box.
+- Rejecting a change that Butler made without a model no longer asks the model to try the same thing.
+
 ## 1.5.0
 
 - Butler turns tables that were drawn with lines, as terminals print them, into real tables. It does this itself, at once and without a model, so no word can get lost. Ask for a proper table, or use the start screen, the menu or the command “Turn drawn tables into real ones”.

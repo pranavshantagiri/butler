@@ -7,7 +7,10 @@ An AI assistant for Obsidian that asks before it touches your notes. Tell it wha
 ## What it does
 
 - **Reads and changes notes.** It can list, search, read, create, edit, move and delete notes. Every change is shown first, and nothing happens until you approve it.
-- **Knows what you are looking at.** Ask about “this note” or the text you selected, or type @ to add other notes. Labels above the message box show what goes along with your message.
+- **Knows what you are looking at.** Ask about “this note” or the text you selected, or type @ to add notes, PDFs and pictures. Labels above the message box show what goes along with your message.
+- **Finds notes by meaning.** “Find my notes about getting more rest” finds your note about sleep, even if it uses other words. It can also list notes related to the open one. This needs Ollama and is off until you turn it on.
+- **Reads PDFs and looks at pictures.** Open or add a PDF and ask about it. Paste a picture if your model can see. Scanned PDFs without text cannot be read.
+- **Saves your prompts.** Type / to use one, or give it a hotkey.
 - **Links to your vault.** Click a note, folder or tag that Butler mentions to open it, show it in the file explorer, or search for it.
 - **Remembers.** Chats are saved, and your own instructions apply to every chat.
 - **Does simple jobs itself.** Turning drawn tables into real ones, making lists and checklists from selected text, and grouping a note by tag need no model, so they are instant and exact.
@@ -49,6 +52,8 @@ By hand: download `main.js`, `manifest.json` and `styles.css` from the [latest r
 When you use a cloud model, your messages and the notes it reads are sent to that service. The line under the message box always says where they go. Each message includes the date, the name of the note you have open, the text you selected in it, and the text of notes you added with @. Models on your computer also get the text of a short open note and, for notes whose name fits your message, the names and the text of a short one. Your instructions and the place of today's daily note are sent too. You can turn off the open note in the settings. These services need an account and may charge you. Keys are kept in Obsidian’s secret storage, not in the plugin’s settings file.
 
 **Saved chats.** Your last 30 chats are kept in `chats.json` in the plugin's folder, including note text a model read. You can turn this off and delete them in the settings.
+
+**Finding notes by meaning.** If you turn this on, an Ollama model on your computer reads your notes, and Butler keeps the result in `meaning.json` in the plugin's folder. It holds numbers and the names of your notes, not their text. Turning it off empties the file. If you have no model for this, Butler asks before it lets Ollama download one from the internet.
 
 **Files outside the vault.** Butler reads folders outside the vault only if you add them as projects, and never changes them. It skips key files, `.env` files, dependencies, build output, binaries and files over 200 KB.
 

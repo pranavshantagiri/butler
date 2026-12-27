@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.0
+
+- Butler turns tables that were drawn with lines, as terminals print them, into real tables. It does this itself, at once and without a model, so no word can get lost. Ask for a proper table, or use the start screen, the menu or the command “Turn drawn tables into real ones”.
+- “Make this a checklist”, “turn this into bullets” and “make this a numbered list” work at once on selected text, and so does “group this note by tag”. You still approve each change.
+- Changing selected text works much better with small models. They send only the new text instead of copying the old one exactly.
+- An edit no longer fails because the model left out spaces at the end of a line.
+- Butler no longer points models to unrelated notes that only share a common word with your message.
+- Drawn tables are sent to models without their lines, which saves thousands of tokens.
+- Butler asks again when a model says “Let's proceed” and stops, claims that it cannot edit notes, or sends back the same text.
+
 ## 1.4.0
 
 - Butler lists the models you installed with Ollama even while Ollama is off, and starts Ollama when you send a message.

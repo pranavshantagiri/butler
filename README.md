@@ -10,6 +10,7 @@ An AI assistant for Obsidian that asks before it touches your notes. Tell it wha
 - **Knows what you are looking at.** Ask about “this note” or the text you selected, or type @ to add other notes. Labels above the message box show what goes along with your message.
 - **Links to your vault.** Click a note, folder or tag that Butler mentions to open it, show it in the file explorer, or search for it.
 - **Remembers.** Chats are saved, and your own instructions apply to every chat.
+- **Does simple jobs itself.** Turning drawn tables into real ones, making lists and checklists from selected text, and grouping a note by tag need no model, so they are instant and exact.
 - **Undoes a whole request at once.** The change log survives a restart. If you edited a file in the meantime, Butler warns you first.
 - **Turns a project into notes.** Point it at a folder outside the vault and it writes an overview, an architecture note and a task list that cite the source files. Later scans only read changed files and never replace a note you edited.
 - **Opens a terminal** in your vault folder.

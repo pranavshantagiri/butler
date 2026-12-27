@@ -1,7 +1,7 @@
 import { ToolOutcome } from './agent';
 import { diffLines, DiffLine } from './diff';
 import { groupByTag } from './group';
-import { checkInsideRoot, cleanVaultPath, extensionOf, isTextFile, listProjectFolder, readProjectText } from './paths';
+import { checkInsideRoot, cleanVaultPath, extensionOf, isPdf, isTextFile, listProjectFolder, readProjectText } from './paths';
 import { fixTables } from './tables';
 import { errorText, ToolCall, ToolSchema } from './types';
 import { Change, ChangeLog, UndoFiles } from './undo';
@@ -27,6 +27,8 @@ export interface VaultPort extends UndoFiles {
 	find(path: string): VaultEntry | null;
 	list(folder: string): { name: string; folder: boolean }[];
 	textFiles(): { path: string; size: number }[];
+	/** The text of a PDF, with a mark for each page. */
+	pdfText?(path: string): Promise<string>;
 	/** Creates one folder whose parent exists. */
 	createFolder(path: string): Promise<void>;
 	/** Rewrites a file in one step, so nothing can change in between. */
@@ -63,10 +65,10 @@ function schema(
 
 const VAULT_TOOLS: ToolSchema[] = [
 	schema('list_files', 'List the files and folders in one vault folder.', { folder: text('Folder path. Empty for the top level.') }),
-	schema('search', 'Find notes whose path or text contains the query.', { query: text('Words to look for.') }),
+	schema('search', 'Find notes about a topic, or whose path or text contains the query.', { query: text('Words to look for.') }),
 	schema(
 		'read_note',
-		'Read a note. Long notes come in parts: pass the offset you are given to get the next one.',
+		'Read a note or PDF. Long ones come in parts: pass the offset you are given to get the next one.',
 		{ path: text('Path of the note.'), offset: number('Where to start. 0 for the beginning.') },
 		['path'],
 	),
@@ -138,6 +140,8 @@ interface ToolOptions {
 	projects(): Project[];
 	autoApplyNew(): boolean;
 	open?: OpenText | null;
+	/** Finds notes by topic, if the user turned that on. */
+	byMeaning?: (query: string) => Promise<{ path: string; text: string }[]>;
 	/** A model on this computer, which is easily confused by tools it does not need. */
 	local?: boolean;
 	/** Shows a card and waits. False means rejected. */
@@ -194,6 +198,11 @@ export class Tools {
 				onActivity(`Searched for “${string('query')}”`);
 				return this.search(string('query'));
 			case 'read_note': {
+				const pdf = isPdf(string('path')) && vault.pdfText ? vault.find(await this.locate(string('path'))) : null;
+				if (pdf) {
+					onActivity(`Read ${pdf.path}`);
+					return page(await vault.pdfText!(pdf.path), offset);
+				}
 				const path = await this.existingFile(string('path'));
 				onActivity(`Read ${path}`);
 				const content = (await vault.read(path)) ?? '';
@@ -333,6 +342,11 @@ export class Tools {
 			}
 		}
 		const found = [...exact, ...loose].slice(0, MAX_SEARCH_RESULTS);
+		const near = (await this.options.byMeaning?.(query)) ?? [];
+		if (near.length) {
+			const lines = near.map(({ path, text }) => `${path}: ${text}`);
+			return [...(found.length ? ['Notes with these words:', ...found, ''] : []), 'Notes about something similar, best first:', ...lines].join('\n');
+		}
 		if (!found.length) return `Nothing found for "${query}". Try fewer or different words.`;
 		const more = found.length === MAX_SEARCH_RESULTS ? '\n(Only the first 20 results are shown.)' : '';
 		return found.join('\n') + more;

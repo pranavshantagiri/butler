@@ -1,12 +1,22 @@
-import { App, FileSystemAdapter, normalizePath, TAbstractFile, TextFileView, TFile, TFolder } from 'obsidian';
-import { isTextFile } from './paths';
+import { App, FileSystemAdapter, loadPdfJs, normalizePath, TAbstractFile, TextFileView, TFile, TFolder } from 'obsidian';
+import { isPdf, isTextFile } from './paths';
 import { VaultEntry, VaultPort } from './tools';
 
 const INDEX_WAIT_MS = 3000;
+const MAX_PDF_PAGES = 400;
+const MAX_KEPT_PDFS = 4;
+
+interface Pdf {
+	numPages: number;
+	getPage(page: number): Promise<{ getTextContent(): Promise<{ items: { str?: string; hasEOL?: boolean }[] }> }>;
+	destroy(): Promise<void>;
+}
 
 /** Gives the tools and undo access to the vault through Obsidian's own API. */
 export class ObsidianVault implements VaultPort {
 	readonly root: string;
+	/** PDFs that were read lately, because reading one takes a while. */
+	private readonly pdfs = new Map<string, string>();
 
 	constructor(private readonly app: App) {
 		const { adapter } = app.vault;
@@ -51,6 +61,43 @@ export class ObsidianVault implements VaultPort {
 			.getFiles()
 			.filter((file) => isTextFile(file.path))
 			.map((file) => ({ path: file.path, size: file.stat.size }));
+	}
+
+	/** Notes and when they last changed. */
+	notes(): { path: string; mtime: number }[] {
+		return this.app.vault.getMarkdownFiles().map((file) => ({ path: file.path, mtime: file.stat.mtime }));
+	}
+
+	/** The text of a note or PDF. */
+	text(path: string): Promise<string | null> {
+		return isPdf(path) ? this.pdfText(path) : this.read(path);
+	}
+
+	async pdfText(path: string): Promise<string> {
+		const file = this.get(path);
+		if (!(file instanceof TFile)) throw new Error(`There is no PDF "${path}".`);
+		const key = `${file.path}\n${file.stat.mtime}`;
+		const known = this.pdfs.get(key);
+		if (known) return known;
+		const pdfjs = (await loadPdfJs()) as { getDocument(source: object): { promise: Promise<Pdf> } };
+		const pdf = await pdfjs.getDocument({ data: new Uint8Array(await this.app.vault.readBinary(file)) }).promise;
+		const pages: string[] = [];
+		let letters = 0;
+		try {
+			for (let i = 1; i <= Math.min(pdf.numPages, MAX_PDF_PAGES); i++) {
+				const { items } = await (await pdf.getPage(i)).getTextContent();
+				const text = items.map(({ str = '', hasEOL }) => str + (hasEOL ? '\n' : '')).join('').trim();
+				letters += text.length;
+				pages.push(`[Page ${i}]\n${text}`);
+			}
+		} finally {
+			await pdf.destroy();
+		}
+		if (!letters) throw new Error(`${file.name} holds only pictures of pages, so there is no text to read.`);
+		const all = pages.join('\n\n');
+		this.pdfs.set(key, all);
+		for (const old of this.pdfs.keys()) if (this.pdfs.size > MAX_KEPT_PDFS) this.pdfs.delete(old);
+		return all;
 	}
 
 	async exists(path: string): Promise<boolean> {

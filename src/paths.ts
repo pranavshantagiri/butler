@@ -16,6 +16,9 @@ export function isTextFile(file: string): boolean {
 	return TEXT_EXTENSIONS.has(extensionOf(file));
 }
 
+export const isPdf = (file: string): boolean => extensionOf(file) === 'pdf';
+export const isImage = (file: string): boolean => ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif'].includes(extensionOf(file));
+
 /**
  * Turns what a model typed into a clean path relative to a root folder, or
  * throws. An empty result means the root itself.

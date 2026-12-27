@@ -248,3 +248,22 @@ describe('the open note', () => {
 		expect(names(open('a.md', 'x', 0, true))).not.toContain('replace_selection');
 	});
 });
+
+it('reads a PDF by page and never offers to edit it as a note', async () => {
+	fs.writeFileSync(path.join(root, 'Book.pdf'), '%PDF');
+	Object.assign(vault, { pdfText: async (p: string) => `[Page 1]\ntext of ${p}` });
+	expect((await run('read_note', { path: 'book.pdf' })).text).toContain('text of Book.pdf');
+	await run('edit_note', { path: 'Book.pdf', old_text: 'text', new_text: 'x' });
+	expect(cards).toHaveLength(0);
+	expect(fs.readFileSync(path.join(root, 'Book.pdf'), 'utf8')).toBe('%PDF');
+});
+
+it('adds notes about a similar topic to a search', async () => {
+	tools = new Tools({
+		vault, log, projects: () => [], autoApplyNew: () => false, approve: async () => false, onActivity: () => undefined,
+		byMeaning: async () => [{ path: 'Notes/Day.md', text: 'one two' }],
+	});
+	const { text } = await run('search', { query: 'zebra' });
+	expect(text).toContain('Notes/Day.md: one two');
+	expect(text).not.toContain('Nothing found');
+});
